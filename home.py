@@ -17,6 +17,7 @@ import video
 DIR = Path.home() / '.local/share/phone-screen/home'
 EDGE = 0.04                 # side and bottom edge zones for the gestures, as a fraction
 SWIPE = 0.08                # how far a gesture must go
+BOTTOM = 0.10               # the bottom zone is deeper: the phone's own bar lies in the last 5%
 HOLD_BACK = 0.25            # an edge touch that hasn't become a gesture by now is a touch
 
 
@@ -91,7 +92,7 @@ class Home:
         """A touch on the real screen. Returns True if it was used here, False if it goes to the app."""
         now = time.monotonic()
         if action == 'down':
-            edge = x < EDGE or x > 1 - EDGE or y > 1 - EDGE
+            edge = x < EDGE or x > 1 - EDGE or y > 1 - BOTTOM
             self.touches[pid] = dict(start=(x, y), t0=now, edge=edge, held=[], forwarded=False)
         t = self.touches.get(pid)
         if t is None:
@@ -109,7 +110,7 @@ class Home:
         # an app is open
         if t['edge'] and not t['forwarded']:
             sx, sy = t['start']
-            if sy > 1 - EDGE and -dy > SWIPE:
+            if sy > 1 - BOTTOM and -dy > SWIPE:
                 del self.touches[pid]
                 self.go_home()
                 return True

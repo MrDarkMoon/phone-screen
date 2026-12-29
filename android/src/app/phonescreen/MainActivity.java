@@ -62,7 +62,12 @@ import java.nio.ByteBuffer;
  *   (the real screen in pixels and its density, the selfie camera from the screen's centre in mm,
  *   the pattern's markers in mm: the Frame takes all its phone numbers from this)
  *                   | train 0/1 | stopped | r T x y z w | a T x y z | p T cm | t ACTION ID X Y P | pong N T
- * Lines it reads:  level N (0-255 pattern brightness) | ping N | start | stop | snap N
+ * Lines it reads:  level N (0-255 pattern brightness) | ping N | start | stop | snap N | light N
+ * light N: no pattern, for tracking the infrared light alone: a plain grey-N screen (0 = black) at full
+ *   brightness, redrawn every frame. The proximity sensor's light is timed to the screen's refresh, and
+ *   a screen that shows nothing new slows right down. light -1 brings the pattern back.
+ * dots X Y D [X Y D ...]: a black screen at full brightness with steady white dots, each D mm wide, X right
+ *   and Y above the screen's centre (mm). The proximity sensor's flashing light is off meanwhile. light -1 ends it.
  * snap N: N pictures from the front (selfie) camera, sent back as  jpg T BASE64  lines
  * (T the camera's own time stamp), or  snaperr WHY.
  * cam on|off: a steady stream of small selfie pictures while tracking (for face tracking):
@@ -186,6 +191,7 @@ public class MainActivity extends Activity implements SensorEventListener {
     void stop() {
         if (!tracking) return;
         tracking = false;
+        pattern.setLight(-1);
         sm.unregisterListener(this);
         getOnBackInvokedDispatcher().unregisterOnBackInvokedCallback(ignoreBack);
         getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
@@ -327,6 +333,13 @@ public class MainActivity extends Activity implements SensorEventListener {
                 } else if (w[0].equals("level") && w.length > 1) {
                     int lv = Integer.parseInt(w[1]);
                     ui.post(() -> pattern.setLevel(lv));
+                } else if (w[0].equals("light") && w.length > 1) {
+                    int g = Integer.parseInt(w[1]);
+                    ui.post(() -> pattern.setLight(g));
+                } else if (w[0].equals("dots") && w.length > 3) {
+                    float[] d = new float[(w.length - 1) / 3 * 3];
+                    for (int i = 0; i < d.length; i++) d[i] = Float.parseFloat(w[i + 1]);
+                    ui.post(() -> pattern.setDots(d));
                 } else if (w[0].equals("start")) {
                     ui.post(() -> start(false));
                 } else if (w[0].equals("cam") && w.length > 1) {
@@ -590,6 +603,33 @@ public class MainActivity extends Activity implements SensorEventListener {
             invalidate();
         }
 
+        int light = -1;                 // light-only mode: the plain screen's grey, or -1 for the pattern
+        boolean tick;
+
+        float[] dots = {};              // x, y, width of each, mm
+
+        void setDots(float[] d) {
+            if (!tracking) return;
+            setLight(0);
+            dots = d;
+            Sensor prox = sm.getDefaultSensor(Sensor.TYPE_PROXIMITY);
+            if (prox != null) sm.unregisterListener(MainActivity.this, prox);   // it flashes beside the dot
+        }
+
+        void setLight(int grey) {
+            if (dots.length > 0 && tracking) {
+                Sensor prox = sm.getDefaultSensor(Sensor.TYPE_PROXIMITY);
+                if (prox != null) sm.registerListener(MainActivity.this, prox, SensorManager.SENSOR_DELAY_FASTEST);
+            }
+            dots = new float[0];
+            light = Math.max(-1, Math.min(255, grey));
+            WindowManager.LayoutParams lp = getWindow().getAttributes();
+            lp.screenBrightness = light >= 0 ? 1f : WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE;
+            lp.preferredRefreshRate = light >= 0 ? 120f : 0f;
+            getWindow().setAttributes(lp);
+            invalidate();
+        }
+
         @Override
         protected void onLayout(boolean changed, int l, int t, int r, int b) {
             super.onLayout(changed, l, t, r, b);
@@ -604,6 +644,29 @@ public class MainActivity extends Activity implements SensorEventListener {
         @Override
         protected void onDraw(Canvas g) {
             int w = getWidth(), h = getHeight();
+            if (light >= 0) {
+                g.drawColor(Color.rgb(light, light, light));
+                if (dots.length > 0) {
+                    android.util.DisplayMetrics m = getResources().getDisplayMetrics();
+                    float px = m.xdpi / 25.4f, py = m.ydpi / 25.4f;
+                    Rect full = getWindowManager().getMaximumWindowMetrics().getBounds();
+                    int[] o = new int[2];
+                    getLocationOnScreen(o);
+                    white.setAntiAlias(true);
+                    for (int i = 0; i + 2 < dots.length; i += 3) {
+                        float cx = full.width() / 2f - o[0] + dots[i] * px, cy = full.height() / 2f - o[1] - dots[i + 1] * py;
+                        float rx = dots[i + 2] * px / 2, ry = dots[i + 2] * py / 2;
+                        g.drawOval(cx - rx, cy - ry, cx + rx, cy + ry, white);
+                    }
+                }
+                // one corner patch flips by a single step, unseen, so every frame really is new
+                tick = !tick;
+                int c = Math.min(255, light + (tick ? 1 : 0));
+                dim.setColor(Color.rgb(c, c, c));
+                g.drawRect(0, h - 8, 8, h, dim);
+                postInvalidateOnAnimation();
+                return;
+            }
             g.drawRect(0, 0, w, h, white);
             // true millimetres: the panel's own pixel density, across and down
             android.util.DisplayMetrics dm = getResources().getDisplayMetrics();

@@ -17,6 +17,8 @@ HISTORY = 0.5               # seconds of states kept for late sightings
 
 class PositionFusion:
     def __init__(self):
+        self.accel_noise, self.vel_damp = ACCEL_NOISE, VEL_DAMP
+        self.max_ahead = 0.25       # s: never carry the estimate further than this past the last news
         self.reset()
         self.pred_var = 0.0
 
@@ -32,7 +34,7 @@ class PositionFusion:
         dt = max(0.0, min(dt, 0.1))
         F = np.eye(6)
         F[:3, 3:] = np.eye(3) * dt
-        damp = np.exp(-VEL_DAMP * dt)
+        damp = np.exp(-self.vel_damp * dt)
         F[3:, 3:] *= damp
         x = F @ x
         x[:3] += 0.5 * a * dt * dt
@@ -40,7 +42,7 @@ class PositionFusion:
         G = np.zeros((6, 3))
         G[:3] = np.eye(3) * 0.5 * dt * dt
         G[3:] = np.eye(3) * dt
-        P = F @ P @ F.T + G @ G.T * ACCEL_NOISE ** 2
+        P = F @ P @ F.T + G @ G.T * self.accel_noise ** 2
         return x, P
 
     def accel(self, t, a):
@@ -122,5 +124,5 @@ class PositionFusion:
         """The estimate carried forward to now (which may be a little ahead: see LeadLearner)."""
         if self.x is None:
             return None
-        dt = max(0.0, min(now - self.t, 0.25))
+        dt = max(0.0, min(now - self.t, self.max_ahead))
         return self.x[:3] + self.x[3:] * dt

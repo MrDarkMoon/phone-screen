@@ -97,6 +97,33 @@ class Shell:
 DOWN, UP, MOVE = 0, 1, 2
 
 
+class ButtonsOff:
+    """The phone's own Home and Recents buttons off while we track: a swipe on the black screen
+    brings them up, and the next touch would leave the tracking. One adb shell holds them off
+    and puts them back when it ends, however it ends (stopped, crashed, Wi-Fi gone)."""
+    SCRIPT = ('trap "" HUP TERM; while :; do cmd statusbar send-disable-flag home recents; read -t 10 x; '
+              '[ $? -eq 1 ] && break; done; cmd statusbar send-disable-flag none')
+
+    def __init__(self, log=print):
+        self.log, self.proc = log, None
+
+    def set(self, off):
+        running = self.proc is not None and self.proc.poll() is None
+        if off and not running:
+            env = dict(os.environ, XDG_RUNTIME_DIR='/run/user/%d' % os.getuid())
+            self.proc = subprocess.Popen(adb_cmd('shell', self.SCRIPT),
+                                         env=env, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL,
+                                         stderr=subprocess.DEVNULL, start_new_session=True)
+            self.log("the phone's Home and Recents buttons: off while tracking")
+        elif not off and self.proc is not None:
+            try:
+                self.proc.stdin.close()         # the shell sees the end, and puts them back
+            except OSError:
+                pass
+            self.proc = None
+            self.log("the phone's Home and Recents buttons: back on")
+
+
 class PhoneVideo:
     """With new_display ("WxH/dpi"), apps run on a virtual display that only VR shows, and
     the real screen stays free (for the tracking pattern); touches are sent to it."""

@@ -7,6 +7,7 @@ a SteamVR overlay at the phone's pose (sharedtex.py).
 """
 import logging
 import os
+import subprocess
 import sys
 import collections
 import threading
@@ -18,9 +19,11 @@ import openvr
 
 import facetrack
 import fusion
+import hand
 import headhist
 import home
 import learn
+import light
 import markers
 import pattern
 import phonelink
@@ -36,7 +39,17 @@ log = logging.getLogger('phone-screen')
 
 HOLD = 0.4          # keep showing the screen this long after the cameras lose it
 HOLD_SENSORS = 2.0  # ...or this long while the phone's own sensors still say how it's turned
+LIGHT_LEAD = 0.03   # light only: how far ahead to draw (the learned lead swings about too much)
+LIGHT_HOLD = 0.8    # light only: how long the screen stays, where it was, once the dots are gone
+LIGHT_COVERED = 5.0 # ...and how long while a finger covers just one of them and the phone hasn't moved
 LEVEL = 210         # the pattern's starting brightness (Brightness learns a better one)
+
+
+def say(text):
+    try:
+        subprocess.Popen(['clip-tts', 'say', text], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    except OSError:
+        pass
 
 
 def mat34(M):
@@ -136,7 +149,18 @@ class App:
         self.handle = self.ov.createOverlay('phonescreen.screen', 'Phone screen')
         self.ov.setOverlaySortOrder(self.handle, 5)
         self.tex = sharedtex.SharedTexture(self.ov, self.handle)
-        self.tracker = markers.MarkerTracker()
+        # PHONE_LIGHT=1: the pattern only for the first moments (it shows which way the phone points),
+        # then a black screen with two steady dots (light.py), the motion sensors, and nothing else
+        self.light_mode = os.environ.get('PHONE_LIGHT') == '1'
+        self.tracker = light.LightTracker() if self.light_mode else markers.MarkerTracker()
+        self.dots = light.DotFinder()
+        self.dot_sent = 0.0
+        self.hand = hand.Hand()     # your hand over the phone, painted onto the VR picture
+        self.hand_version = 0
+        self.switch = light.DotSwitch()
+        self.fingers = {}           # touches on the real screen: pointer -> (x, y) in mm
+        self.buttons = video.ButtonsOff(log=log.info)
+        self.buttons_next = 0.0
         self.accq = collections.deque()
         # our phone app (android/): the pattern, the sensors and the touches
         self.page = self.sensors = phonelink.PhoneLink(
@@ -153,6 +177,9 @@ class App:
         self.home_version = -1
         threading.Thread(target=self.watch_apps, daemon=True).start()
         self.fusion = fusion.PositionFusion()
+        if self.light_mode:         # measured 2026-12-29: 30 steady sightings a second follow best like this
+            self.fusion.accel_noise, self.fusion.vel_damp = 8.0, 0.5
+            self.fusion.max_ahead = 0.09
         self.learner = learn.Learner(self.sensors, log=log.info)
         self.bright = Brightness(self.learner.v['level'])
         self.trainer = train.Trainer(self.learner, log=log.info)
@@ -181,6 +208,7 @@ class App:
         self.face_done = 0          # face results handled so far
         self.marker_sights = collections.deque(maxlen=60)  # (time, centre, axes): the face learns from these
         self.sightq = collections.deque()
+        self.dotq = collections.deque()     # light only: (time, centre, covariance, cameras)
         self.drops = collections.Counter()  # what happened to camera finds, for the log
         self.heads = headhist.HeadHistory(self.sys)
         self.learner.start_timing(self.heads)
@@ -189,6 +217,12 @@ class App:
     def on_touch(self, action, pts):
         """Touches on the real screen (the pattern page) go to the apps' virtual display;
         in training, a tap says the phone is lined up."""
+        w, h = pattern.current.screen_mm
+        for pt in pts:
+            if action == 'up':
+                self.fingers.pop(pt['id'], None)
+            else:
+                self.fingers[pt['id']] = ((pt['x'] - 0.5) * w, (0.5 - pt['y']) * h)
         if self.trainer.active:
             for pt in pts:
                 if action == 'down':
@@ -253,6 +287,9 @@ class App:
                 time.sleep(0.003)
                 continue
             self.drops['found'] += 1
+            if p['kind'] == 'light':
+                self.dot_sight(p)
+                continue
             items = p['cam_obs'] if p['kind'] == 'markers' else p['outlines']
             times = [self.cam_time(o['name'], o['stamp']) for o in items]
             heads = [self.heads.at(t) for t in times]
@@ -270,6 +307,92 @@ class App:
                 still = self.sensors.still()
                 for o in p['cam_obs']:
                     self.learner.timing_sample(o['name'], o['stamp'] / 1e9, o['centre'], still)
+
+    def lead(self):
+        return LIGHT_LEAD if self.light_mode else self.learner.v['lead']
+
+    def dot_sight(self, p):
+        """Light only: where the dot is, and from it (and the sensors' turn) the screen's centre."""
+        times = [self.cam_time(o['name'], o['stamp']) for o in p['obs']]
+        heads = [self.heads.at(t) for t in times]
+        if any(h is None for h in heads) or self.offset is None or not self.sensors.fresh():
+            self.drops['no head pose or sensors'] += 1
+            return
+        S = self.sensors.R_at(float(np.mean(times)))
+        r = self.dots.find(p['obs'], heads, times, S)
+        if r is None:
+            self.drops[self.dots.why] += 1
+            if self.dots.held and np.mean(times) - self.dots.held < 0.05 and len(p['obs']) == 2:
+                self.see_hand(p, heads, S, self.dots.last[1])       # the phone lies still under the hand
+            return
+        t, centre, cov, cams, dots = r
+        self.offset = self.dots.yaw         # the two dots keep the heading right
+        self.drops['%d dots, %d cameras' % (dots, cams)] += 1
+        self.dotq.append((t, centre, cov, cams, S))
+        if len(p['obs']) == 2:
+            self.see_hand(p, heads, S, centre)
+
+    def see_hand(self, p, heads, S, centre):
+        try:
+            self.hand.look([(o['image'], o['cam'], H) for o, H in zip(p['obs'], heads)],
+                           sensors.yaw_matrix(self.offset) @ S, centre)
+        except Exception:
+            log.exception('hand picture failed')
+            return
+        now = time.monotonic()
+        if self.tracker.light_only and self.switch.update(now, self.hand.over, self.hand.lit,
+                                                          list(self.fingers.values()), now - self.seen):
+            self.page.send(self.switch.line())
+            self.dots.dark = self.switch.off
+            self.drops['light switched'] += 1
+            if self.rec:
+                self.rec.write('L,%.4f,%s,%s\n' % (now, self.switch.off, ','.join('%.0f' % v for v in self.hand.over)))
+
+    def light_step(self, now):
+        """Light only: from the pattern to the dot once the heading is sure, and the dot's sightings."""
+        if not getattr(self.page, 'tracking', False):
+            if self.tracker.light_only:
+                self.tracker.light_only = False
+                self.fingers.clear()
+                self.marker_sights.clear()
+                self.offset = None      # the sensors may start from another heading next time
+                self.dot_sent = 0.0
+                log.info('light only: off')
+            return
+        if not self.tracker.light_only:
+            if now - self.dot_sent > 5:     # an app left over from before may still show the dot
+                self.dot_sent = now
+                self.page.send('light -1')
+                self.page.send('cam off')
+            if self.drops['bad fit'] > 15 and not any(now - m[0] < 1 for m in self.marker_sights):
+                self.offset = None
+                self.drops['bad fit'] = 0
+                log.info('light only: the heading does not fit the pattern, learning it again')
+            near = [m for m in self.marker_sights if now - m[0] < 3]
+            if len(near) >= 30 and self.offset is not None and self.sensors.fresh():
+                # the heading from all of the pattern's sightings together
+                num = den = 0.0
+                for t, _, C in near:
+                    Q = self.sensors.R_at(t)
+                    num += np.sum(Q[2] * C[0] - Q[0] * C[2])
+                    den += np.sum(Q[0] * C[0] + Q[2] * C[2])
+                self.offset = float(np.arctan2(num, den))
+                self.dots.expect(now, near[-1][1], self.offset)
+                self.tracker.light_only = True
+                self.switch = light.DotSwitch()
+                self.dots.dark = None
+                self.page.send(self.switch.line())
+                log.info('light only: on')
+                say('Light only, now.')
+        while self.dotq:
+            t, centre, cov, cams, S = self.dotq.popleft()
+            self.stats[cams - 1] += 1
+            self.learner.sighted(t, centre)
+            if self.rec:
+                self.rec.write('F,%.5f,light%d,%.5f,%.5f,%.5f,%s\n' % (t, cams, *centre, ','.join('%.4g' % v for v in cov.ravel())))
+                self.rec.write('Y,%.5f,%.5f,%d,%s\n' % (t, self.offset, cams, ','.join('%.5f' % v for v in S.ravel())))
+            self.fusion.sight(t, centre, None, cov=cov)
+            self.seen = now
 
     def refine(self, p, heads, tc):
         """One fit over every corner every camera saw (solve.py), in the world: each camera's
@@ -337,12 +460,18 @@ class App:
     def orientation(self):
         """The screen's axes in the world: x right, y up (portrait), z out of the screen."""
         if self.sensors.fresh() and self.offset is not None:
-            R = sensors.yaw_matrix(self.offset) @ self.sensors.R_ahead(time.monotonic() + self.learner.v['lead'])
+            R = sensors.yaw_matrix(self.offset) @ self.sensors.R_ahead(time.monotonic() + self.lead())
         elif self.cam_R is not None:
             R = self.cam_R
         else:
             return None
         return R
+
+    def picture_turn(self, landscape):
+        """Quarter turns from the phone's portrait to the picture, the same way as picture_axes."""
+        if not landscape or self.raw_pose is None:
+            return 0
+        return 1 if self.raw_pose[1, 0] > 0 else -1
 
     @staticmethod
     def picture_axes(R, landscape):
@@ -366,19 +495,25 @@ class App:
         if self.page.connected and not self.page_seen:
             self.page.set_level(self.bright.level)
         self.page_seen = self.page.connected
-        self.learner.update(now, self.bright.level)
+        if not self.light_mode:
+            self.learner.update(now, self.bright.level)
         level = self.bright.update(now, now - self.seen < 1.0)
         if level is not None:
             self.page.set_level(level)
         while self.accq:
             t, a = self.accq.popleft()
-            if self.offset is not None:
+            if self.offset is not None and not self.light_mode:   # the dot alone does better than with it
                 aw = sensors.yaw_matrix(self.offset) @ a
                 self.fusion.accel(t, aw)
                 if self.rec:    # A: an acceleration, world frame, as the fusion gets it (replay.py)
                     self.rec.write('A,%.5f,%.4f,%.4f,%.4f\n' % (t, *aw))
         frame = self.video.frame
         landscape = bool(frame and frame[1] > frame[2]) and self.home.mode == 'app'
+        if self.light_mode:
+            self.light_step(now)
+            if now > self.buttons_next:
+                self.buttons_next = now + 2
+                self.buttons.set(bool(getattr(self.page, 'tracking', False)))
         while self.sightq:
             tc, head, p, (centre, R_fit, rms, t_head) = self.sightq.popleft()
             self.stats[2 if p['kind'] == 'outline' else min(p['cams'], 2) - 1] += 1
@@ -405,11 +540,17 @@ class App:
             y = self.fusion.sight(tc, centre, sigma)
             self.learner.sighting(tc, C, kind, y, self.fusion.pred_var)
             self.seen = now
-        self.face_step(now)
+        if not self.light_mode:
+            self.face_step(now)
         hold = HOLD_SENSORS if self.sensors.fresh() and self.offset is not None else HOLD
-        self.centre = self.fusion.position(now + self.learner.v['lead'])
+        if self.light_mode and self.tracker.light_only:
+            covered = now - self.dots.held < 0.3    # one light covered, the other right where it was
+            hold = LIGHT_COVERED if covered else LIGHT_HOLD
+            if now - self.seen > 0.25 and not covered and self.hand.cut is not None:
+                self.hand.clear_hand()
+        self.centre = self.fusion.position(now + self.lead())
         if self.rec:            # N: where the fusion says the phone is (now, how far ahead, centre)
-            self.rec.write('N,%.5f,%.4f%s\n' % (now, self.learner.v['lead'], '' if self.centre is None else
+            self.rec.write('N,%.5f,%.4f%s\n' % (now, self.lead(), '' if self.centre is None else
                                                ',%.5f,%.5f,%.5f' % tuple(self.centre)))
         if self.centre is not None and now - self.seen < hold:
             R0 = self.orientation()
@@ -434,15 +575,16 @@ class App:
         if self.training_step():
             return
         if self.home.mode != 'app':
-            if self.home.version != self.home_version:
-                self.home_version = self.home.version
-                self.tex.show(self.home.image())
+            if self.home.version != self.home_version or self.hand.version != self.hand_version:
+                self.home_version, self.hand_version = self.home.version, self.hand.version
+                self.tex.show(self.hand.shown(self.home.image()))
             self.frame_no = -1
-        elif frame and self.video.frame_no != self.frame_no and now - self.uploaded > 0.03:
-            self.frame_no = self.video.frame_no
+        elif frame and (self.video.frame_no != self.frame_no or self.hand.version != self.hand_version) \
+                and now - self.uploaded > 0.03:
+            self.frame_no, self.hand_version = self.video.frame_no, self.hand.version
             self.uploaded = now
             try:
-                self.tex.show(frame[0])
+                self.tex.show(self.hand.shown(frame[0], self.picture_turn(landscape)))
             except Exception as e:
                 log.info('picture %dx%d not shown: %s', frame[1], frame[2], e)
                 self.uploaded = now + 2.0
@@ -550,7 +692,9 @@ class App:
 
     def close(self):
         """Put the headset back as it was: no overlay, no picture stream from the phone."""
-        self.learner.save()
+        if not self.light_mode:
+            self.learner.save()
+        self.buttons.set(False)
         self.ov.hideOverlay(self.handle)
         self.ov.destroyOverlay(self.handle)
         self.video.stop = True
