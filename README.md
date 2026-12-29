@@ -4,34 +4,25 @@ Use your real Android phone inside VR on the **Steam Frame**. The headset tracks
 
 ![Phone Screen demo: the phone's screen drawn in VR on top of the real phone, seen through the headset's passthrough](docs/demo.gif)
 
-*What you see in the headset: the real phone shows the tracking pattern, and its screen is drawn on top of it.*
+*What you see in the headset. (This was recorded with an older version, which showed a marker pattern on the phone. Now the phone is black with a small light in each corner.)*
 
 Phone Screen is an independent hobby project. It is not made by, or affiliated with, Valve or Google. It is experimental and works, but it isn't finished. Ideas and pull requests are very welcome. That's why it's here.
 
 ## How it works
 
-The phone app shows a **tracking pattern** (two ArUco markers) on the real screen. Your apps run on a hidden **virtual display** (through [scrcpy](https://github.com/Genymobile/scrcpy)'s server), and that hidden screen is what you see in VR. Touches on the real screen go to it.
-
-Several things work together to place the phone:
+The phone app makes the real screen black, with a small steady **light in each corner**. Your apps run on a hidden **virtual display** (through [scrcpy](https://github.com/Genymobile/scrcpy)'s server), and that hidden screen is what you see in VR. Touches on the real screen go to it.
 
 | Source | What it gives |
 |---|---|
-| Headset tracking cameras ([Frametop](https://github.com/DeeJanuz/frametop)'s `ft-camd`) | Marker corners. Every corner from every camera goes into one fit, each camera with the head pose at its own moment. |
-| Phone motion sensors (game rotation vector, linear acceleration, about 200 Hz) | How the phone is turned, and its motion between camera sightings (Kalman filter). |
-| Lit screen outline | Position when the markers are too small to read, with the turn taken from the sensors. |
-| Phone selfie camera + face detector (YuNet) | The direction to your nose: tracking from the other side (still learning, see below). |
+| Headset tracking cameras ([Frametop](https://github.com/DeeJanuz/frametop)'s `ft-camd`) | Where the lights are. At least three must be seen at their known distances apart, on a screen that faces the headset. That gives the phone's place and its heading. |
+| Phone motion sensors (game rotation vector, about 200 Hz) | How the phone is tilted and turned between camera pictures. |
+| The same camera pictures | Your hand over the phone, cut out and drawn on the VR screen (in grey). |
+
+- **A light under your finger goes dark**, so its glow doesn't hide the finger, and comes back when the finger leaves. One at a time: the other three carry the tracking.
+- **At the start only three lights shine.** Three corners fit only one way round, so the phone's heading is found from nothing. Then the fourth comes on.
+- **The phone's Home and Recents buttons are off while tracking**, so a swipe on the black screen can't throw you out. They come back when tracking stops. If they ever don't: `adb shell cmd statusbar send-disable-flag none`, or restart the phone.
 
 The phone and the headset match clocks over a ping/pong exchange, so every reading is placed at its true moment. The headset pose is sampled at 200 Hz and interpolated to each camera picture's time.
-
-### It teaches itself
-
-Most of the tuning is learned while you use it, and saved in `~/.config/phone-screen/learned.json`:
-
-- **Each camera's delay.** When the phone's own sensors say it is lying still, the cameras must see it in one place however your head moves. If it seems to move with your head, the delay that keeps it still is learned.
-- **How far ahead to draw.** The drawn screen is compared with where the cameras later saw the phone, until it no longer trails behind.
-- **Where your face is.** The selfie camera's rays to your nose, taken from many places, meet at the nose. That also settles how big your face looks at each distance, and whether the camera picture is mirrored.
-- **Smaller things:** heading, sighting noise, pattern brightness, and how much the screen's glow widens its outline in each camera.
-- **Training mode (optional).** A see-through copy of the pattern hangs still in VR. Line the real phone up with it and tap the screen. Each tap is a sample, and their average becomes a fixed correction.
 
 ## What you need
 
@@ -45,7 +36,7 @@ Most of the tuning is learned while you use it, and saved in `~/.config/phone-sc
 
 On the Steam Frame, in this folder:
 
-1. **Python side:** `./setup.sh` (Python venv, scrcpy server, face model).
+1. **Python side:** `./setup.sh` (Python venv, scrcpy server).
 2. **Phone app:** either download `PhoneScreen-vN.apk` from the [Releases](https://github.com/MrDarkMoon/phone-screen/releases) page, or build it yourself:
    ```sh
    android/sdk-setup.sh                       # Android build tools (aapt2/zipalign through FEX on the ARM Frame)
@@ -61,16 +52,11 @@ On the Steam Frame, in this folder:
 You don't need to change any code for a different phone. When you press Start tracking, the app sends the Frame:
 
 - the screen's size in pixels and its true pixel density (so its size in millimetres),
-- where the selfie camera is (from the screen's punch hole or notch),
-- the size and place of the markers it draws (as big as your screen's width allows, 56 mm at most).
+- its name.
 
-The Frame saves these in `~/.config/phone-screen/phone.json` and writes them to the log (`~/.local/state/phone-screen/phone-screen.log`, a line starting `phone app tracking:`). Check that line: the millimetres should match your phone's real screen. If the phone reports a nonsense density, the Pixel's size is used and the log says so. If there's no punch hole, the camera is guessed to be 7 mm below the top edge in the middle.
+The Frame saves these in `~/.config/phone-screen/phone.json` and writes them to the log (`~/.local/state/phone-screen/phone-screen.log`, a line starting `phone app tracking:`). Check that line: the millimetres should match your phone's real screen. If the phone reports a nonsense density, the Pixel's size is used and the log says so.
 
-Things that may differ on other phones:
-
-- **Brightness:** the cameras need the screen fairly bright. The brightness is learned, but very dim or very glossy screens may track worse.
-- **Gestures:** the app keeps the screen's side edges for the VR screen's back swipe. Some phones' own gestures may still win.
-- **Learned values** in `~/.config/phone-screen/learned.json` belong to one phone. After changing phones, delete that file (with the tracker stopped) so it learns afresh.
+The lights are 54 mm apart across and 136 mm apart up and down, which suits a big phone. On a smaller screen some would fall off the edge: change `DOTS_MM` in `light.py` and `START` in `MainActivity.java` together.
 
 ## Use
 
@@ -87,7 +73,7 @@ venv/bin/python replay.py track.csv                       # how well the recorde
 venv/bin/python replay.py track.csv --set ACCEL_NOISE=2   # the same, with one of fusion.py's numbers changed
 ```
 
-It prints the **drawn error** (where the screen was drawn, against where two or more cameras later saw the phone at that moment), **jitter**, **surprise** (how far each sighting was from the filter's guess), and **replay match** (how close the replay is to the live run; about 0 with `fusion.py` unchanged). Change `fusion.py` and run it again to see if your idea helps. Recordings are made on the Frame with `PHONE_REC=1`; share one in an issue if you'd like others to try.
+It prints how far the drawn screen was from where the cameras then saw the phone, in the recording and in the replay. Change `fusion.py` and run it again to see if your idea helps. Recordings are made on the Frame with `PHONE_REC=1`; share one in an issue if you'd like others to try. `light.py` run by itself tests the light finding on made-up pictures (it needs Frametop's camera calibration).
 
 ## Making a release
 
@@ -105,27 +91,25 @@ The patch asks V4L2 (`VIDIOC_QUERYBUF`) which buffer each index holds, for every
 |---|---|
 | `daemon.py`, `install.sh` | background service |
 | `phone_screen.py` | main loop: overlay, fusion, everything together |
-| `markers.py`, `solve.py` | marker and outline finding, joint fits |
-| `pattern.py` | the phone: its screen, selfie camera and marker layout, as its app reports them |
+| `light.py`, `cameras.py`, `solve.py` | finding the lights in the headset's camera pictures |
+| `hand.py` | your hand over the phone |
+| `device.py` | the phone's screen size, as its app reports it |
 | `fusion.py`, `sensors.py`, `headhist.py` | Kalman filter, phone sensors, head-pose history |
 | `replay.py` | replays a recorded track through the filter offline |
 | `record_demo.sh` | records what you see in the headset and makes the README's GIF |
 | `release.sh` | builds the phone app for a GitHub Release |
-| `learn.py`, `train.py`, `facetrack.py` | self-learning, training mode, selfie-camera face tracking |
 | `phonelink.py`, `android/` | the phone app and its link (adb reverse, port 8778) |
 | `video.py`, `sharedtex.py`, `home.py` | scrcpy virtual display, sound, DMA-BUF overlay texture, VR home screen |
 
 ## Known problems and ideas
 
-- Face tracking is learning, but its rays still scatter by about 3 cm. Better lens values, its own timing, and more face points should help.
-- The marker pattern needs the screen fairly bright, and markers get hard to read beyond about 70 cm.
+- The hand is grey: the headset's tracking cameras don't see colour.
+- If a hand covers two lights and the phone moves, the screen hides until three can be seen again.
 - The VR home screen is a static copy of the real one (`homecap.py`), because Android only runs the real launcher on the main display.
-- The face detector costs a fair amount of CPU.
-- Ideas: a printed marker on the headset for the selfie camera to track (`print/make_head_marker.py`), or the headset's IR illuminators.
 
 ## Credits
 
-[scrcpy](https://github.com/Genymobile/scrcpy) (Apache 2.0) for the phone's screen, input and sound. [Frametop](https://github.com/DeeJanuz/frametop) (MIT) for the camera broker and calibration. [OpenCV](https://opencv.org) and its [YuNet](https://github.com/opencv/opencv_zoo) face model. [PyAV](https://github.com/PyAV-Org/PyAV) and [pyopenvr](https://github.com/cmbruns/pyopenvr).
+[scrcpy](https://github.com/Genymobile/scrcpy) (Apache 2.0) for the phone's screen, input and sound. [Frametop](https://github.com/DeeJanuz/frametop) (MIT) for the camera broker and calibration. [OpenCV](https://opencv.org). [PyAV](https://github.com/PyAV-Org/PyAV) and [pyopenvr](https://github.com/cmbruns/pyopenvr).
 
 ## License
 

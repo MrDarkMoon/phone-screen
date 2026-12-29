@@ -4,22 +4,21 @@ phone is and its heading; its tilt comes from its motion sensors.
 
     venv/bin/python light.py      a made-up phone, moved about, with lamps and reflections
 """
-import time
+
 
 import cv2
 import numpy as np
 
-import markers
+import cameras
 import solve
-import tracker
 from sensors import yaw_matrix
 
 # x, y from the screen's centre, and the dot's width: one in each corner, so a finger seldom
 # covers more than one. The top two are bigger: with the phone lying flat, that tells top from bottom.
 DOTS_MM = ((-27.0, 68.0, 8.0), (27.0, 68.0, 8.0), (-27.0, -68.0, 6.0), (27.0, -68.0, 6.0))
 DOTS = np.array([[x, y, 0.0] for x, y, _ in DOTS_MM]) / 1000
+SURE = 4                            # finds in a row at the start before the heading is trusted
 NEED = 3                            # this many of them, in their places, or it's not the phone
-CAMS = ('slam_left', 'slam_right')
 SAME = 0.020                        # s: pictures this close together are of the same moment
 
 
@@ -50,39 +49,17 @@ def spots(img, mask, most=24):
     return [q[:4] for q in sorted(out, key=lambda q: -q[4])[:most]]
 
 
-class LightTracker(markers.MarkerTracker):
-    """The marker tracker, until light_only is set; then it looks just for the dot."""
-    light_only = False
-
-    def step(self):
-        if not self.light_only:
-            return super().step()
-        now = time.monotonic()
-        if now - self.checked > 2.0:
-            self.checked = now
-            if self.ring is None or not self.ring.alive(2.0):
-                self._open()
-        if self.ring is None:
-            return None, 0
-        cams = [(rc, name) for rc, name in self.cams if name in CAMS]
-        if all(self.ring.latest(rc) == self.last_image.get(rc.index) for rc, _ in cams):
-            return None, 0
-        time.sleep(0.004)               # the other camera's picture of the same moment
-        obs = []
-        for rc, name in cams:
-            f = self.ring.read(rc)
-            if f is None or f.frame == self.last_image.get(rc.index):
-                continue
-            self.last_image[rc.index] = f.frame
-            cam = self._cam(name)
-            s = spots(f.image, tracker.lens_mask(cam))
-            if s:
-                s = np.array(s)
-                obs.append(dict(name=name, stamp=f.dqbuf_ns, rays=cam.rays(s[:, :2]), origin=cam.origin, bright=s[:, 2], size=s[:, 3],
-                                image=f.image, cam=cam))
-        if not obs:
-            return None, 0
-        return dict(kind='light', obs=obs, cams=len(obs), corners=0), max(o['stamp'] for o in obs)
+def look(cams):
+    """What the cameras (cameras.Cameras) see that may be a dot: one dict per camera with a new
+    picture and anything bright in it."""
+    out = []
+    for cam, image, t in cams.new():
+        s = spots(image, cameras.lens_mask(cam))
+        if s:
+            s = np.array(s)
+            out.append(dict(t=t, rays=cam.rays(s[:, :2]), origin=cam.origin, bright=s[:, 2], size=s[:, 3],
+                            image=image, cam=cam))
+    return out
 
 
 class DotSwitch:
@@ -92,8 +69,11 @@ class DotSwitch:
     CLEAR = 0.12                        # s: the finger must be gone this long
     LEAST = 0.25                        # s: no quicker flicker than this
 
+    START = 3                           # dark at first: the other three, an L, fit only one way round
+
     def __init__(self):
-        self.off = None
+        self.off = self.START
+        self.started = False
         self.since = self.near = self.rest = 0.0
         self.covered = [0] * len(DOTS_MM)
 
@@ -102,6 +82,8 @@ class DotSwitch:
         screen; lost: s without tracking. Returns True if the dots to show have changed."""
         d = [min([over[k]] + [float(np.hypot(x - tx, y - ty)) for tx, ty in touches])
              for k, (x, y, _) in enumerate(DOTS_MM)]
+        if not self.started:
+            return False
         if self.off is not None:
             if d[self.off] < self.ON_AT:
                 self.near = now
@@ -123,6 +105,10 @@ class DotSwitch:
                 return False
         self.off, self.since, self.near = k, now, now
         return True
+
+    def found(self):
+        """Which way round the phone is, is sure now: the fourth dot may shine too."""
+        self.started, self.off = True, None
 
     def line(self):
         return 'dots ' + ' '.join('%g %g %g' % d for k, d in enumerate(DOTS_MM) if k != self.off)
@@ -159,17 +145,13 @@ class DotFinder:
 
     def __init__(self):
         self.last = None                # (time, centre)
+        self.sure = 0                   # finds since the start: it takes a few to trust the heading
         self.vel = np.zeros(3)
-        self.yaw, self.yaw_var = 0.0, np.radians(15) ** 2
+        self.yaw, self.yaw_var = 0.0, np.radians(30) ** 2
         self.why = 'no dot'
         self.dark = None                # a dot that's switched off (DotSwitch)
         self.held = 0.0                 # when a dot was last seen just where it should be, the other covered
         self.S = None                   # the sensors' turn at the last find
-
-    def expect(self, t, centre, yaw):
-        """Start from here (the pattern's last sighting)."""
-        self.last, self.vel = (t, np.asarray(centre, float)), np.zeros(3)
-        self.yaw, self.yaw_var = float(yaw), np.radians(15) ** 2
 
     @staticmethod
     def facing(R, centre, eye):
@@ -201,7 +183,10 @@ class DotFinder:
         if fresh:
             if dt < 0.15:
                 return None             # a frame or two without them is nothing: don't go looking yet
-        return self._search(W, t, S) if together else None
+        r = self._search(W, t, S) if together else None
+        if r is None and self.sure < SURE:
+            self.sure = 0
+        return r
 
     def _follow(self, W, t, dt, S):
         guess = self.last[1] + self.vel * min(dt, 0.1)
@@ -257,8 +242,9 @@ class DotFinder:
         P, eye, best = np.array(P), (o1 + o2) / 2, None
         apart = np.linalg.norm(P[:, None] - P[None], axis=2)
         slope = (P[:, None, 1] - P[None, :, 1]) / np.maximum(apart, 1e-6)
-        for k in range(len(DOTS)):
-            for l in range(k + 1, len(DOTS)):
+        shining = [k for k in range(len(DOTS)) if k != self.dark]
+        for k in shining:
+            for l in shining[shining.index(k) + 1:]:
                 x = DOTS[k] - DOTS[l]
                 span = np.linalg.norm(x)
                 e = S @ x / span
@@ -273,12 +259,14 @@ class DotFinder:
                         continue
                     off = np.linalg.norm(c + DOTS @ R.T - P[:, None], axis=2)       # spot, dot
                     who = off.argmin(axis=0)
-                    got = [(d, who[d]) for d in range(len(DOTS)) if off[who[d], d] < 0.012]
+                    got = [(d, who[d]) for d in shining if off[who[d], d] < 0.012]
                     if len({q for _, q in got}) < NEED or len({q for _, q in got}) < len(got):
                         continue
                     top = [size[q] for d, q in got if DOTS[d][1] > 0]
                     low = [size[q] for d, q in got if DOTS[d][1] < 0]
                     turn = abs((yaw - self.yaw + np.pi) % (2 * np.pi) - np.pi)
+                    if self.sure < SURE:
+                        turn = 0.0              # no heading to hold on to yet
                     cost = (sum(off[q, d] for d, q in got) / 0.012 + turn / np.radians(60) - 3 * len(got)
                             + (1.0 if top and low and np.mean(top) < np.mean(low) else 0.0))
                     if best is None or cost < best[0]:
@@ -294,7 +282,7 @@ class DotFinder:
         O = np.array([p[0] for p in picks])
         D = np.array([p[1] for p in picks])
         X = DOTS[[p[2] for p in picks]] @ S.T           # the dots about the centre, before the heading
-        T = solve._tangent(D)
+        T = solve.tangent(D)
         weigh = np.r_[np.full(3, 1 / loose), 1 / np.sqrt(yaw_var)]
 
         def residual(q):
@@ -324,16 +312,17 @@ class DotFinder:
             self.vel = np.zeros(3)
         self.last, self.S = (t, centre), S
         self.yaw = float((yaw + np.pi) % (2 * np.pi) - np.pi)
+        self.sure += 1
         self.yaw_var = float(max(C[3, 3], np.radians(0.3) ** 2))
         cams = len({tuple(p[0]) for p in picks})
         return t, centre, C[:3, :3] + np.eye(3) * 0.0015 ** 2, cams, len({p[2] for p in picks})
 
 
 def selftest():
-    import calib
-    cams = {n: c for n, c in calib.load().items() if n in CAMS}
+    cams = {n: c for n, c in cameras.calib.load().items() if n in cameras.SENSORS.values()}
     rng = np.random.default_rng(3)
     find, rows, lost = DotFinder(), [], []
+    find.dark = DotSwitch.START         # as at a real start: three dots, and no idea of the heading
     lamp, true_yaw = np.array([0.5, 0.7, -1.5]), 0.9
     for k in range(240):
         t = k / 30
@@ -356,16 +345,16 @@ def selftest():
                 return uv
             w, h = 0.035, 0.078
             cv2.fillPoly(img, [np.round(px(c + np.array([[-w, -h, 0], [w, -h, 0], [w, h, 0], [-w, h, 0]]) @ R.T)).astype(np.int32)], 8)
-            gone = {3} if 40 < k < 58 else {2, 3} if 130 < k < 150 else set()     # a thumb over one dot, then two
+            if find.sure >= SURE:
+                find.dark = None
+            gone = {find.dark} if find.dark is not None else {3} if 40 < k < 58 else {2, 3} if 130 < k < 150 else set()     # a thumb over one dot, then two
             for X, rad, v in [(c + R @ x, 4 if x[1] > 0 else 3, 250) for q, x in enumerate(DOTS) if q not in gone] + [
                     (lamp, 9, 255), (shine + rng.normal(0, 0.01, 3), 2, 150)]:
                 cv2.circle(img, tuple(int(round(q * 16)) for q in px(X)[0]), rad * 16, v, -1, cv2.LINE_AA, 4)
-            s = spots(img, tracker.lens_mask(cam))
+            s = spots(img, cameras.lens_mask(cam))
             if s:
                 s = np.array(s)
                 obs.append(dict(rays=cam.rays(s[:, :2]), origin=cam.origin, bright=s[:, 2], size=s[:, 3]))
-        if k == 0:
-            find.expect(t, c + 0.02, true_yaw + np.radians(25))     # a poor start, on purpose
         r = find.find(obs, [H] * len(obs), [t] * len(obs), S) if obs else None
         if r is None:
             lost.append(k)

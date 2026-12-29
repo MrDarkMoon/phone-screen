@@ -2,8 +2,8 @@
 every app is on them, for the home screen Phone Screen draws in VR (home.py).
 
 Android shows its normal home screen only on the real display, and the real display
-shows the tracking pattern, so the hidden display's home is a copy. This takes over the
-real screen for a few seconds: home, each page, each folder; then back to the pattern.
+shows only the tracking lights, so the hidden display's home is a copy. This takes over the
+real screen for a few seconds: home, each page, each folder; then back to the lights.
 """
 import json
 import re

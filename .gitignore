@@ -2,17 +2,12 @@
 venv/
 __pycache__/
 home/
-snaps/
 *.jks
 learned.json
 track.csv
 android/build/
-models/*.onnx
 scrcpy-server-v*
 phone.png
-# old experiments, not used any more
-align.py
-detect.py
 dist/
 docs/*.mp4
 venv-old*/

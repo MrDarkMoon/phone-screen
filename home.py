@@ -11,7 +11,7 @@ from pathlib import Path
 import cv2
 import numpy as np
 
-import pattern
+import device
 import video
 
 DIR = Path.home() / '.local/share/phone-screen/home'
@@ -55,7 +55,7 @@ class Home:
         self._show('home')
 
     def _hit(self, items, x, y):
-        W, H = pattern.current.px              # the real screen, pixels (the copy's coordinates)
+        W, H = device.current.px              # the real screen, pixels (the copy's coordinates)
         px, py = x * W, y * H
         for it in items:
             x0, y0, x1, y1 = it['box']

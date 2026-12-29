@@ -10,7 +10,7 @@ import cv2
 import numpy as np
 
 import light
-import pattern
+import device
 
 STEP = 1.0                      # mm per pixel of the flat picture
 DARKEST = 7.0                   # grey levels a hand must stand out by
@@ -23,7 +23,7 @@ class Hand:
         self.cut = None         # (how solid 0-1, brightness 0-1), portrait, or None: no hand
 
     def _layout(self):
-        self.phone = pattern.current
+        self.phone = device.current
         w, h = self.phone.screen_mm
         x = np.arange(-w / 2 + STEP / 2, w / 2, STEP)
         y = np.arange(h / 2 - STEP / 2, -h / 2, -STEP)
@@ -112,7 +112,7 @@ class Hand:
         if R[:, 2] @ c < 0.4 * np.linalg.norm(c):
             self.clear_hand()           # seen from the side: its rim and the room would come out as a hand
             return
-        if self.phone is not pattern.current:
+        if self.phone is not device.current:
             self._layout()
         self.take([(self.flat(img, cam, H, R, t), cam.name) for img, cam, H in views])
 

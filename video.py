@@ -126,7 +126,7 @@ class ButtonsOff:
 
 class PhoneVideo:
     """With new_display ("WxH/dpi"), apps run on a virtual display that only VR shows, and
-    the real screen stays free (for the tracking pattern); touches are sent to it."""
+    the real screen stays free (for the tracking lights); touches are sent to it."""
 
     def __init__(self, max_size=1280, fps=30, bitrate=8_000_000, log=print, new_display=None, audio=False):
         self.max_size, self.fps, self.bitrate, self.log = max_size, fps, bitrate, log
