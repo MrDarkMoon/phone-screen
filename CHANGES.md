@@ -34,7 +34,9 @@ Version 18 has what both had. Both were written with [Claude Code](https://claud
 ## New in version 18
 
 - **A cleaner hand:** it's found by its sharp outline, so the finger's mirror image in the glass and the headset's own glow are no longer drawn as part of it. Fingertips near the edge show too.
-- **Less flicker:** the screen stays when the lights are covered for a moment, and fades instead of blinking.
+- **No more black flicker:** the 3D body came through the screen when the phone moved. It has a hole there now. The screen also stays when the lights are covered for a moment, and fades instead of blinking.
+- **Notifications under the switches and media keys** too, not only on the left pull-down.
+- **Known limits:** closer than about 40 cm, reflections in the glass can hide the lights, and tracking drops out. Now and then a bright reflection low on the glass is still drawn as a grey patch.
 
 ## Where the two did the same thing differently
 

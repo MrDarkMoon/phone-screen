@@ -14,7 +14,7 @@ Real Phone VR (called Phone Screen until December 2026) is an independent hobby 
 
 - **Your phone, in VR:** its screen sits exactly on the real phone, with a **3D body** round it in the phone's real size. Put it down, and it stays where it lies, with a sign that says how far away it is.
 - **Your own home screen:** a copy of yours, with its folders. All apps by name, and the open apps as cards.
-- **Pull down from the top:** on the left what's playing and your notifications, on the right quick switches (Bluetooth, mobile data, Do not disturb, dark mode, location, NFC, flashlight, battery saver), the volume and playback.
+- **Pull down from the top:** on the left what's playing and your notifications, on the right quick switches (Bluetooth, mobile data, Do not disturb, dark mode, location, NFC, flashlight, battery saver), the volume and playback, with your notifications under them.
 - **Touch it, or point at it:** your fingers work as always, and you can see them. Or aim a **VR controller**: the trigger taps and drags, the stick scrolls, the second button goes back.
 - **Kind to the phone's screen:** the lights are only as bright as the cameras need, wander slowly against burn-in, and go out while the phone lies unused.
 - **Pixel and Samsung:** made on a Pixel 9 Pro XL and a Galaxy S25 Ultra. The notifications look like the Pixel's own on a Pixel.
@@ -22,7 +22,7 @@ Real Phone VR (called Phone Screen until December 2026) is an independent hobby 
 | Gesture | |
 |---|---|
 | Swipe up on the home screen | all apps |
-| Swipe down on it, or from the top edge of an app | left half: notifications; right half: switches |
+| Swipe down on it, or from the top edge of an app | left half: notifications; right half: switches, media keys and notifications |
 | Swipe up from the bottom edge | home |
 | ...and hold | the open apps (push a card up to close it) |
 | Swipe in from a side edge | back |
@@ -33,7 +33,7 @@ The phone app makes the real screen black, with six small steady **lights**: one
 
 | Source | What it gives |
 |---|---|
-| Headset tracking cameras ([Frametop](https://github.com/DeeJanuz/frametop)'s `ft-camd`) | Where the lights are. At least three must be seen at their known distances apart, on a screen that faces the headset. That gives the phone's place and its heading. |
+| Headset tracking cameras ([Frametop](https://github.com/Frametop/frametop)'s `ft-camd`) | Where the lights are. At least three must be seen at their known distances apart, on a screen that faces the headset. That gives the phone's place and its heading. |
 | Phone motion sensors (game rotation vector, about 200 Hz), over Wi-Fi and Bluetooth | How the phone is tilted and turned between camera pictures. |
 | The same camera pictures | Your hand over the phone, cut out and drawn on the VR screen (in grey). |
 
@@ -82,6 +82,8 @@ You don't need to change any code for a different phone. When you press Start tr
 The Frame saves these in `~/.config/phone-screen/phone.json` and writes them to the log (`~/.local/state/phone-screen/phone-screen.log`, a line starting `phone app tracking:`). Check that line: the millimetres should match your phone's real screen. If the phone reports a nonsense density, the Pixel's size is used and the log says so.
 
 The lights move closer together on a smaller screen by themselves (`places` in `light.py`). So far a Pixel 9 Pro XL and a Galaxy S25 Ultra have really been tried, so reports from other phones are very welcome.
+
+**Hold the phone at about 40 cm (16 inches) or more.** Closer than that, the glass can mirror so much of the headset's own infrared light, off your clothes and hands, that some of the lights can't be seen and tracking drops out.
 
 ## Use
 
@@ -164,7 +166,7 @@ tests/                 the home screen's tests
 
 **Inazumanotenshi ([Blank International](https://sandbox.blankinternational.com/gitblank/?path=Real-Phone-VR))** made the Advanced Version, which is part of this since version 18: Samsung support, the phone's 3D body, the controller pointer, the quick switches, the gestures' signs, the smoother picture and tracking, sparing the phone's screen, automatic wireless debugging, the German texts and the project's tidy layout. [CHANGES.md](CHANGES.md) has it in detail.
 
-[scrcpy](https://github.com/Genymobile/scrcpy) (Apache 2.0) for the phone's screen, input and sound. [Frametop](https://github.com/DeeJanuz/frametop) (MIT) for the camera broker and calibration. [OpenCV](https://opencv.org). [PyAV](https://github.com/PyAV-Org/PyAV) and [pyopenvr](https://github.com/cmbruns/pyopenvr).
+[scrcpy](https://github.com/Genymobile/scrcpy) (Apache 2.0) for the phone's screen, input and sound. [Frametop](https://github.com/Frametop/frametop) (MIT) for the camera broker and calibration. [OpenCV](https://opencv.org). [PyAV](https://github.com/PyAV-Org/PyAV) and [pyopenvr](https://github.com/cmbruns/pyopenvr).
 
 ## License
 
