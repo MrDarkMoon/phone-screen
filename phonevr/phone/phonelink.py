@@ -11,8 +11,8 @@ import socket
 import threading
 import time
 
-import device
-import sensors
+from phonevr.phone import device
+from phonevr.tracking import sensors
 
 PORT = 8778
 
@@ -26,6 +26,7 @@ class PhoneLink(sensors.PhoneSensors):
         self.conn = None
         self.lock = threading.Lock()
         self.tracking = False
+        self.lent = False           # the phone app switched Wi-Fi debugging on for this session
         self.starts = 0             # times the app has started tracking: its heading may be new each time
         self.pings = collections.deque(maxlen=60)       # (round trip, offset) of the last ~30 s
         self.offset = None          # our time minus the phone's, seconds
@@ -112,7 +113,10 @@ class PhoneLink(sensors.PhoneSensors):
             self.history.clear()
             self.starts += 1
             self.tracking = True
+            self.lent = False
             self.log('phone app tracking: %s%s' % (phone.describe(), ''.join('; ' + n for n in notes)))
+        elif kind == 'debugging':
+            self.lent = True
         elif kind == 'stopped':
             self.tracking = False
             self.log('phone app stopped tracking')

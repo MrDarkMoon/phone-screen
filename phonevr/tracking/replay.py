@@ -1,7 +1,7 @@
 """Try changes to the position filter (fusion.py) without a headset: runs a recorded
 track.csv (made on the Frame with PHONE_REC=1) through it.
 
-    venv/bin/python replay.py [track.csv] [--set ACCEL_NOISE=4 ...]
+    venv/bin/python main.py replay [track.csv] [--set ACCEL_NOISE=4 ...]
 
 Prints how far the drawn screen was from where the cameras then saw the phone, in the
 recording and in the replay (which draws 90 times a second, each sighting arriving 45 ms
@@ -12,7 +12,7 @@ from pathlib import Path
 
 import numpy as np
 
-import fusion
+from phonevr.tracking import fusion
 
 LEAD, LATE = 0.03, 0.045
 

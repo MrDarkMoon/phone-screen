@@ -50,8 +50,18 @@ class Phone:
 
     @property
     def display(self):
-        """The apps' virtual display for scrcpy: the real screen's size and density."""
-        return '%dx%d/%d' % (self.px[0], self.px[1], self.dpi)
+        """The apps' virtual display for scrcpy: the real screen's shape, and apps as large as there. At
+        most 1950 pixels long: the video has fewer anyway, and Samsung's app list and task bar, which
+        have a fixed size in pixels, come out larger."""
+        s = min(1.0, 1950 / max(self.px))
+        w, h = (int(v * s) // 2 * 2 for v in self.px)
+        return '%dx%d/%d' % (w, h, round(self.dpi * s))
+
+    @property
+    def plain(self):
+        """Leave Android's launcher off the apps' display? Samsung's is the DeX desktop: with it there, apps
+        start as in DeX, with its task bar. Ours does without: it has its own home screen and app list."""
+        return self.name.startswith('SM-')
 
     # ---- from the app
 

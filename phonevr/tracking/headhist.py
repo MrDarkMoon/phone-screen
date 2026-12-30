@@ -11,7 +11,7 @@ import time
 import numpy as np
 import openvr
 
-import solve
+from phonevr.tracking import solve
 
 
 def _from34(m):

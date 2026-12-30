@@ -5,6 +5,8 @@ own speaker is quiet. It plays here through PipeWire, so it comes out of the hea
 import os
 import queue
 import random
+import re
+import shutil
 import socket
 import struct
 import subprocess
@@ -13,8 +15,10 @@ import time
 
 import av
 
-HERE = os.path.dirname(os.path.abspath(__file__))
-SERVER = os.path.join(HERE, 'scrcpy-server-v4.1')
+from phonevr.paths import ROOT
+from phonevr.phone import device
+
+SERVER = str(ROOT / 'scrcpy-server-v4.1')
 SERVER_VERSION = '4.1'
 # The phone's adb serial; unset, adb uses the one device it's connected to
 PHONE = os.environ.get('PHONE_SERIAL', '')      # which phone; found by itself if adb lists it twice
@@ -22,9 +26,12 @@ CHOSEN = bool(PHONE)
 PORT = 27183
 
 
+# adb from the 'dev' distrobox, or the system's own where there is no distrobox
+ADB = ['distrobox', 'enter', 'dev', '--', 'adb'] if shutil.which('distrobox') else ['adb']
+
+
 def adb_cmd(*args):
-    """adb runs in the 'dev' distrobox (SteamOS has none of its own)."""
-    return ['distrobox', 'enter', 'dev', '--', 'adb'] + (['-s', PHONE] if PHONE else []) + list(args)
+    return ADB + (['-s', PHONE] if PHONE else []) + list(args)
 
 
 def adb(*args, **kw):
@@ -39,12 +46,54 @@ def adb(*args, **kw):
     return r
 
 
+def run_adb(*args, **kw):
+    """adb itself, not one phone: listing, pairing, connecting."""
+    env = dict(os.environ, XDG_RUNTIME_DIR='/run/user/%d' % os.getuid())
+    try:
+        return subprocess.run(ADB + list(args), env=env, capture_output=True, text=True, **kw)
+    except subprocess.TimeoutExpired:
+        return subprocess.CompletedProcess(args, 1, '', 'timed out')
+
+
+def services(kind):
+    """[(ip, port)] of phones offering 'pairing' or 'connect' on this network. SteamOS's adb is
+    built without its own search, so the system's Avahi does it."""
+    try:
+        out = subprocess.run(['avahi-browse', '-rpt', '_adb-tls-%s._tcp' % kind], capture_output=True, text=True,
+                             timeout=8).stdout
+    except (OSError, subprocess.TimeoutExpired):
+        return []
+    found = []
+    for line in out.splitlines():
+        f = line.split(';')
+        if len(f) > 8 and f[0] == '=' and f[2] == 'IPv4' and (f[7], f[8]) not in found:
+            found.append((f[7], f[8]))
+    return found
+
+
+def reconnect(log=print):
+    """The phone's Wi-Fi debugging comes back on another port after it was off: find it again. Only a
+    phone that's paired lets us in. True if there's a phone now."""
+    lines = [line.split('\t') for line in run_adb('devices').stdout.splitlines() if '\t' in line]
+    if any(state == 'device' for _, state in lines):
+        return True
+    there = services('connect')
+    for name, state in lines:
+        if state == 'offline':
+            run_adb('disconnect', name)
+    for host, port in there:
+        if 'connected to' in run_adb('connect', '%s:%s' % (host, port), timeout=10).stdout:
+            log('phone found again')
+            return True
+    return False
+
+
 def pick_phone():
     """Which of adb's devices to use. After the phone's Wi-Fi debugging reconnects, the same
     phone can be listed twice: then the first that answers. Two different phones: '' (set
     PHONE_SERIAL)."""
     env = dict(os.environ, XDG_RUNTIME_DIR='/run/user/%d' % os.getuid())
-    base = ['distrobox', 'enter', 'dev', '--', 'adb']
+    base = ADB
     out = subprocess.run(base + ['devices'], env=env, capture_output=True, text=True).stdout
     names = [line.split('\t')[0] for line in out.splitlines() if line.endswith('\tdevice')]
     answers = {}
@@ -120,6 +169,20 @@ class Shell:
                 out.append(line)
 
 
+def packets(sock):
+    """(is it the codec's setup, data) for each packet of one of the server's streams, until it ends."""
+    f = sock.makefile('rb')
+    while True:
+        head = f.read(12)
+        if len(head) < 12:
+            return
+        flags, size = struct.unpack('>QI', head)
+        data = f.read(size)
+        if len(data) < size:
+            return
+        yield bool(flags & 1 << 62), data
+
+
 # Touch actions (Android MotionEvent)
 DOWN, UP, MOVE = 0, 1, 2
 
@@ -127,12 +190,21 @@ DOWN, UP, MOVE = 0, 1, 2
 class ButtonsOff:
     """The phone's own Home and Recents buttons off while we track, and its bars blank: a swipe on the black screen
     brings them up, and the next touch would leave the tracking. One adb shell holds them off
-    and puts them back when it ends, however it ends (stopped, crashed, Wi-Fi gone)."""
+    and puts them back when it ends (stopped, crashed). When the phone's Wi-Fi debugging goes off,
+    Android kills that shell before it can: then the daemon calls restore() once the phone is back."""
     SCRIPT = ('trap "" HUP TERM; while :; do cmd statusbar send-disable-flag home recents statusbar-expansion notification-peek clock system-icons notification-icons; read -t 10 x; '
               '[ $? -eq 1 ] && break; done; cmd statusbar send-disable-flag none')
 
+    RESTORE = ('for p in $(ps -A -o PID,ARGS | grep "[s]end-disable-flag home" | awk "{print \\$1}"); do kill -9 $p; done; '
+               'cmd statusbar send-disable-flag none')
+
     def __init__(self, log=print):
         self.log, self.proc = log, None
+
+    @classmethod
+    def restore(cls):
+        """Put the buttons back, whatever an earlier session left. Only while nothing tracks. True if done."""
+        return run_adb('shell', cls.RESTORE).returncode == 0
 
     def set(self, off):
         running = self.proc is not None and self.proc.poll() is None
@@ -155,7 +227,7 @@ class PhoneVideo:
     """With new_display ("WxH/dpi"), apps run on a virtual display that only VR shows, and
     the real screen stays free (for the tracking lights); touches are sent to it."""
 
-    def __init__(self, max_size=1280, fps=30, bitrate=8_000_000, log=print, new_display=None, audio=False):
+    def __init__(self, max_size=1280, fps=60, bitrate=8_000_000, log=print, new_display=None, audio=False):
         self.max_size, self.fps, self.bitrate, self.log = max_size, fps, bitrate, log
         self.audio = audio
         self.new_display = new_display
@@ -195,12 +267,13 @@ class PhoneVideo:
             adb_cmd('shell',
              'CLASSPATH=/data/local/tmp/scrcpy-server.jar', 'app_process', '/',
              'com.genymobile.scrcpy.Server', SERVER_VERSION, 'scid=' + scid, 'log_level=info',
-             'tunnel_forward=true', 'raw_stream=true', 'send_dummy_byte=true') + (
+             'tunnel_forward=true', 'send_device_meta=false', 'send_stream_meta=false', 'send_frame_meta=true',
+             'send_dummy_byte=true') + (
                 ['audio=true', 'audio_codec=raw', 'audio_source=output'] if self.audio else ['audio=false']) + [
              'video_codec=h264', 'max_size=%d' % self.max_size, 'max_fps=%d' % self.fps,
              'video_bit_rate=%d' % self.bitrate] + (
                 ['control=true', 'new_display=' + self.new_display, 'display_ime_policy=local',
-                 'vd_system_decorations=true'] if self.new_display else ['control=false']),
+                 'vd_system_decorations=%s' % ('false' if device.current.plain else 'true')] if self.new_display else ['control=false']),
             env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         # adb's forward accepts at once even before the server listens; then it closes.
         # Retry until the first byte (the server's dummy byte) arrives.
@@ -232,19 +305,22 @@ class PhoneVideo:
         self.sock = sock
         codec = av.CodecContext.create('h264', 'r')
         codec.thread_type = 'NONE'          # lowest latency
-        data = None
-        while not self.stop:
-            if data is None:
-                data = sock.recv(1 << 16)
-            if not data:
-                raise RuntimeError('stream ended')
-            for packet in codec.parse(data):
-                for f in codec.decode(packet):
-                    img = f.to_ndarray(format='rgba')
-                    self.frame = (img, f.width, f.height)
-                    self.frame_no += 1
-            data = None
-
+        codec.flags |= av.codec.context.Flags.low_delay
+        # Each picture comes with its length, so it's decoded the moment it's here. (Finding its end
+        # by the start of the next one showed every picture one late.)
+        config = b''
+        for is_config, data in packets(sock):
+            if self.stop:
+                return
+            if is_config:
+                config = data
+                continue
+            for f in codec.decode(av.Packet(config + data)):
+                img = f.to_ndarray(format='rgba')
+                self.frame = (img, f.width, f.height)
+                self.frame_no += 1
+            config = b''
+        raise RuntimeError('stream ended')
 
     def _play(self, sock):
         sock.settimeout(None)
@@ -254,10 +330,7 @@ class PhoneVideo:
                                   env=dict(os.environ, XDG_RUNTIME_DIR='/run/user/%d' % os.getuid()))
         self.log('audio: playing')
         try:
-            while True:
-                data = sock.recv(1 << 14)
-                if not data:
-                    break
+            for _, data in packets(sock):
                 player.stdin.write(data)
                 player.stdin.flush()
         except (OSError, BrokenPipeError) as e:
@@ -297,6 +370,15 @@ class PhoneVideo:
                 self.log('control: %s' % e)
 
 
+    def scroll(self, nx, ny, dx, dy):
+        """Scroll at (nx, ny) by so many notches of a mouse wheel."""
+        f = self.frame
+        if f is None:
+            return
+        w, h = f[1], f[2]
+        step = [int(min(max(v / 16, -1.0), 1.0) * 0x7fff) for v in (dx, dy)]
+        self._send(struct.pack('>BiiHHhhi', 3, int(nx * (w - 1)), int(ny * (h - 1)), w, h, *step, 0))
+
     def _send(self, msg):
         c = self.control
         if c is None:
@@ -311,6 +393,18 @@ class PhoneVideo:
         """Press and release an Android key (4 = BACK) on the apps' display."""
         for action in (0, 1):
             self._send(struct.pack('>BBiii', 0, action, keycode, 0, 0))
+
+    def wake_app(self, activity):
+        """Open a sleeping app (homecap.py) on the apps' display: scrcpy can't, Android's own start command can."""
+        def go():
+            out = adb('shell', 'dumpsys display').stdout
+            ids = re.findall(r'DisplayInfo\{"scrcpy[^"]*", displayId (\d+)', out)
+            if not ids:
+                return self.log('no apps display to open %s on' % activity)
+            r = adb('shell', 'am', 'start', '--display', max(ids, key=int), '-n', "'%s'" % activity)
+            if 'Error' in r.stdout + r.stderr:
+                self.log('could not open %s: %s' % (activity, (r.stdout + r.stderr).strip()))
+        threading.Thread(target=go, daemon=True).start()
 
     def start_app(self, package):
         """Open an app on the apps' display."""

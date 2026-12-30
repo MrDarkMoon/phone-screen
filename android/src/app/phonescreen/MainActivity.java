@@ -14,6 +14,7 @@ import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
 import android.os.SystemClock;
+import android.provider.Settings;
 import android.view.Gravity;
 import android.view.MotionEvent;
 import android.view.View;
@@ -46,7 +47,9 @@ import java.util.concurrent.TimeUnit;
  *
  * Lines it sends:  hello W H XDPI YDPI px=WxH dpi=D name=MODEL  (the real screen, in pixels, and its density)
  *                  | r T x y z w (game rotation vector) | t ACTION ID X Y P | pong N T | stopped
- * Lines it reads:  ping N | start | stop
+ *                  | debugging mine  (this app switched Wi-Fi debugging on: the Frame switches it off at the end)
+ * Lines it reads:  blocker MIN (Samsung's Auto Blocker switches itself on in so many minutes; -1: it doesn't)
+ *                  | ping N | start | stop | bright B (the screen's brightness while tracking, 0-1)
  *                  | dots X Y D [X Y D ...]  the lights to show: X right and Y above the screen's centre, D wide, mm
  * T is the sensor's own time (elapsedRealtimeNanos); ping/pong lets the Frame match clocks.
  */
@@ -56,11 +59,17 @@ public class MainActivity extends Activity implements SensorEventListener {
     final LinkedBlockingQueue<String> out = new LinkedBlockingQueue<>(2000);
     volatile boolean connected = false;
     volatile boolean tracking = false;
+    volatile boolean mine = false;          // we switched Wi-Fi debugging on
+    volatile float bright = 1f;
     SensorManager sm;
     android.net.wifi.WifiManager.WifiLock wifi;     // while tracking: no dozing between packets
     LightView lights;
     LinearLayout startScreen;
     TextView status;
+    Button settings;                        // to where Samsung's Auto Blocker is
+    volatile long blockerAt = -1;           // when it comes back on (elapsedRealtime), as the Frame saw it
+    volatile boolean refused = false;       // Wi-Fi debugging didn't stay on: that's what it does
+    volatile String debugging = "";         // what became of switching Wi-Fi debugging on
     final OnBackInvokedCallback ignoreBack = () -> { };     // back gestures are for the VR screen
 
     @Override
@@ -80,23 +89,28 @@ public class MainActivity extends Activity implements SensorEventListener {
         startScreen.setGravity(Gravity.CENTER);
         startScreen.setBackgroundColor(Color.rgb(24, 28, 36));
         TextView title = new TextView(this);
-        title.setText("Real Phone VR");
+        String version = "";
+        try {
+            version = getPackageManager().getPackageInfo(getPackageName(), 0).versionName;
+        } catch (android.content.pm.PackageManager.NameNotFoundException e) { }
+        title.setText("Real Phone VR " + version);
         title.setTextSize(30);
         title.setTextColor(Color.WHITE);
         title.setGravity(Gravity.CENTER);
         Button go = new Button(this);
-        go.setText("Start tracking");
+        go.setText(tr("Start tracking", "Tracking starten"));
         go.setTextSize(28);
         go.setAllCaps(false);
         go.setPadding(60, 40, 60, 40);
-        go.setOnClickListener(v -> start());
+        go.setOnClickListener(v -> startOrWarn());
         status = new TextView(this);
         status.setTextSize(20);
         status.setTextColor(Color.LTGRAY);
         status.setGravity(Gravity.CENTER);
         status.setPadding(40, 50, 40, 0);
         TextView help = new TextView(this);
-        help.setText("To stop: hold three fingers on the screen for two seconds.");
+        help.setText(tr("To stop: hold three fingers on the screen for two seconds.",
+                        "Beenden: drei Finger zwei Sekunden auf das Display halten."));
         help.setTextSize(18);
         help.setTextColor(Color.GRAY);
         help.setGravity(Gravity.CENTER);
@@ -106,6 +120,12 @@ public class MainActivity extends Activity implements SensorEventListener {
         lp.topMargin = 80;
         startScreen.addView(go, lp);
         startScreen.addView(status);
+        settings = new Button(this);
+        settings.setText(tr("Open security settings", "Sicherheitseinstellungen öffnen"));
+        settings.setAllCaps(false);
+        settings.setVisibility(View.GONE);
+        settings.setOnClickListener(v -> openSecurity());
+        startScreen.addView(settings, new LinearLayout.LayoutParams(-2, -2));
         startScreen.addView(help);
         root.addView(startScreen);
         setContentView(root);
@@ -115,7 +135,81 @@ public class MainActivity extends Activity implements SensorEventListener {
     }
 
     void showStatus() {
-        ui.post(() -> status.setText(connected ? "Connected to the Frame" : "Waiting for the Frame…"));
+        if (!debugOn()) mine = false;       // off since: if it's on again later, that wasn't us
+        String now = tr("Wi-Fi debugging: ", "Debugging über WLAN: ") + (debugOn() ? tr("on", "an") : tr("off", "aus"))
+            + (mayDebug() ? "" : tr("\nNot allowed to switch it on: run easy-setup.sh",
+                                    "\nDarf es nicht einschalten: easy-setup.sh starten"));
+        ui.post(() -> status.setText((connected ? tr("Connected to the Frame", "Mit der Frame verbunden")
+            : tr("Waiting for the Frame…", "Warte auf die Frame…")) + "\n" + now + debugging + blocker()));
+        ui.post(() -> settings.setVisibility(blocked() || blockedIn() >= 0 ? View.VISIBLE : View.GONE));
+    }
+
+    static String tr(String en, String de) {
+        return java.util.Locale.getDefault().getLanguage().equals("de") ? de : en;
+    }
+
+    // ---- Samsung's Auto Blocker: while it's on, there's no Wi-Fi debugging. There's no exception an app
+    // could ask for, and switching the protection off is for the phone's owner alone: so we only look, and say it.
+
+    // Samsung doesn't let apps read its state. What it does shows, though; and the Frame can read it.
+
+    boolean blocked() {
+        return refused && !debugOn();
+    }
+
+    /** Minutes until it switches itself on again, or -1 if it won't, or nobody knows. */
+    long blockedIn() {
+        long left = blockerAt - SystemClock.elapsedRealtime();
+        return blockerAt < 0 || left < 0 ? -1 : left / 60000;
+    }
+
+    String blocker() {
+        if (blocked()) return tr("\n\nThe phone blocks Wi-Fi debugging. On a Samsung, Auto Blocker is probably on.",
+                                 "\n\nDas Handy blockiert das Debugging. Wahrscheinlich ist die Automatische Sperre an.");
+        long left = blockedIn();
+        return left < 0 ? "" : tr("\n\nAuto Blocker comes back on in " + left + " min and will end the tracking.",
+                                  "\n\nDie Automatische Sperre geht in " + left + " min wieder an und beendet dann das Tracking.");
+    }
+
+    void openSecurity() {
+        try {
+            startActivity(new android.content.Intent(Settings.ACTION_SECURITY_SETTINGS));
+        } catch (android.content.ActivityNotFoundException e) {
+            startActivity(new android.content.Intent(Settings.ACTION_SETTINGS));
+        }
+    }
+
+    void startOrWarn() {
+        if (blocked()) warn();
+        else start();
+    }
+
+    void warn() {
+        new android.app.AlertDialog.Builder(this)
+            .setTitle(tr("Wi-Fi debugging is blocked", "Debugging ist blockiert"))
+            .setMessage(tr("Probably by Samsung's Auto Blocker. It also needs Wi-Fi. You can switch it off under Security and privacy > "
+                           + "Auto Blocker. It protects your phone, so switch it back on afterwards.",
+                           "Wahrscheinlich durch die Automatische Sperre. Auch ohne WLAN geht es nicht. Ausschalten kannst du die Sperre unter "
+                           + "Sicherheit und Datenschutz > Automatische Sperre. Sie schützt dein Handy, also danach wieder einschalten."))
+            .setPositiveButton(tr("Open settings", "Einstellungen öffnen"), (d, w) -> openSecurity())
+            .setNeutralButton(tr("Try again", "Nochmal versuchen"), (d, w) -> start())
+            .setNegativeButton(tr("Cancel", "Abbrechen"), null)
+            .show();
+    }
+
+    boolean mayDebug() {
+        return checkSelfPermission(android.Manifest.permission.WRITE_SECURE_SETTINGS)
+            == android.content.pm.PackageManager.PERMISSION_GRANTED;
+    }
+
+    boolean debugOn() {
+        return Settings.Global.getInt(getContentResolver(), "adb_wifi_enabled", 0) == 1;
+    }
+
+    @Override
+    protected void onResume() {
+        super.onResume();
+        showStatus();
     }
 
     void start() {
@@ -126,7 +220,7 @@ public class MainActivity extends Activity implements SensorEventListener {
         lights.setVisibility(View.VISIBLE);
         lights.invalidate();
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
-        brightness(1f);
+        brightness(bright);
         wifi.acquire();
         WindowInsetsController c = getWindow().getInsetsController();
         if (c != null) {
@@ -138,6 +232,34 @@ public class MainActivity extends Activity implements SensorEventListener {
         Sensor rot = sm.getDefaultSensor(Sensor.TYPE_GAME_ROTATION_VECTOR);
         if (rot != null) sm.registerListener(this, rot, 5000);
         sendHello();
+        new Thread(this::debuggingOn, "debugging").start();
+    }
+
+    /** Wi-Fi debugging on, if it's off and we may (the Frame's easy-setup.sh grants it). The Frame
+     *  switches it off again: only it knows when it has put the phone's Home button back. */
+    void debuggingOn() {
+        if (!mayDebug()) return;
+        try {
+            if (debugOn()) {
+                refused = false;
+                return;
+            }
+            Settings.Global.putInt(getContentResolver(), "adb_wifi_enabled", 1);
+            mine = true;
+            SystemClock.sleep(1500);
+            refused = !debugOn();
+            debugging = debugOn() ? tr("\nSwitched on by the app", "\nVon der App eingeschaltet")
+                                  : tr("\nThe phone switched it off again", "\nDas Handy hat es wieder ausgeschaltet");
+        } catch (RuntimeException e) {      // the phone's maker doesn't allow it: it stays a switch in the settings
+            refused = true;
+            debugging = tr("\nThe phone refused: ", "\nDas Handy lehnt ab: ") + e.getMessage();
+        }
+        showStatus();
+        if (refused) ui.post(() -> {        // no use going on with a black screen
+            if (!tracking || connected) return;
+            stop();
+            if (!isFinishing()) warn();
+        });
     }
 
     void stop() {
@@ -183,6 +305,7 @@ public class MainActivity extends Activity implements SensorEventListener {
         int w = scr.width(), h = scr.height();
         send("hello " + w + " " + h + " " + dm.xdpi + " " + dm.ydpi + " px=" + w + "x" + h
              + " dpi=" + dm.densityDpi + " name=" + android.os.Build.MODEL.replaceAll("\\s+", "_"));
+        if (mine) send("debugging mine");
     }
 
     void send(String line) {
@@ -234,6 +357,7 @@ public class MainActivity extends Activity implements SensorEventListener {
                 showStatus();
             }
             SystemClock.sleep(1000);
+            if (tracking && !connected) debuggingOn();
         }
     }
 
@@ -249,6 +373,13 @@ public class MainActivity extends Activity implements SensorEventListener {
                     float[] d = new float[(w.length - 1) / 3 * 3];
                     for (int i = 0; i < d.length; i++) d[i] = Float.parseFloat(w[i + 1]);
                     ui.post(() -> lights.setDots(d));
+                } else if (w[0].equals("blocker") && w.length > 1) {
+                    long min = Long.parseLong(w[1]);
+                    blockerAt = min < 0 ? -1 : SystemClock.elapsedRealtime() + min * 60000;
+                    showStatus();
+                } else if (w[0].equals("bright") && w.length > 1) {
+                    bright = Math.max(0.05f, Math.min(1f, Float.parseFloat(w[1])));
+                    ui.post(() -> { if (tracking) brightness(bright); });
                 } else if (w[0].equals("start")) {
                     ui.post(this::start);
                 } else if (w[0].equals("stop")) {

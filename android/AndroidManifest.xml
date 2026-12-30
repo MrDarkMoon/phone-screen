@@ -2,6 +2,8 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android" package="app.phonescreen">
     <uses-permission android:name="android.permission.INTERNET"/>
     <uses-permission android:name="android.permission.WAKE_LOCK"/>
+    <!-- only for switching Wi-Fi debugging on; the Frame grants it once, over adb -->
+    <uses-permission android:name="android.permission.WRITE_SECURE_SETTINGS"/>
     <uses-permission android:name="android.permission.HIGH_SAMPLING_RATE_SENSORS"/>
     <application android:label="Real Phone VR" android:icon="@drawable/icon"
                  android:theme="@android:style/Theme.DeviceDefault.NoActionBar">

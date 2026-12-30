@@ -1,8 +1,8 @@
 #!/bin/sh
-# Installs Real Phone VR's background service (daemon.py) as a systemd user service, started
-# with the session: it waits for the phone app's Start tracking. ./install.sh remove takes it out.
+# Installs Real Phone VR's background service (main.py service) as a systemd user service, started
+# with the session: it waits for the phone app's Start tracking. scripts/install.sh remove takes it out.
 set -e
-HERE=$(cd "$(dirname "$0")" && pwd)
+HERE=$(cd "$(dirname "$0")/.." && pwd)
 UNIT=$HOME/.config/systemd/user/phone-screen.service
 export XDG_RUNTIME_DIR=${XDG_RUNTIME_DIR:-/run/user/$(id -u)}
 if [ "$1" = remove ]; then
@@ -20,7 +20,7 @@ Description=Real Phone VR: track the phone and show its screen in VR while its a
 [Service]
 WorkingDirectory=$HERE
 Environment=PATH=$HOME/.local/bin:/usr/local/bin:/usr/bin:/bin
-ExecStart=$HERE/venv/bin/python -u $HERE/daemon.py
+ExecStart=$HERE/venv/bin/python -u $HERE/main.py service
 Restart=on-failure
 RestartSec=10
 # one of adb's helpers ignores the polite stop, and held a restart up for 90 s

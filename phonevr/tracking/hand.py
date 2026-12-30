@@ -9,8 +9,8 @@ held above the glass the two views part a little, and it goes soft, like a shado
 import cv2
 import numpy as np
 
-import light
-import device
+from phonevr.phone import device
+from phonevr.tracking import light
 
 STEP = 1.0                      # mm per pixel of the flat picture
 DARKEST = 7.0                   # grey levels a hand must stand out by
@@ -32,8 +32,8 @@ class Hand:
         self.pts = np.stack([X.ravel(), Y.ravel(), np.zeros(X.size)], axis=1) / 1000
         # the dots shine: their places are filled in from around them, and near them it takes more
         # to be a hand. A dot that's dark (switched off, or under the finger) is no trouble at all.
-        self.far = [np.hypot(X - dx, Y - dy) for dx, dy, _ in light.DOTS_MM]
-        self.states = {}                                        # lit dots -> their masks
+        self.grid = X, Y
+        self.moved()
         self.over = [1e3] * len(light.DOTS_MM)                  # mm from each dot to the hand
         self.lit = [True] * len(light.DOTS_MM)                  # which dots the cameras see shining
         w2, h2 = X.shape[1], X.shape[0]
@@ -44,6 +44,14 @@ class Hand:
         self.edge = np.zeros(X.shape, bool)
         self.edge[:3] = self.edge[-3:] = True
         self.edge[:, :3] = self.edge[:, -3:] = True
+
+    def moved(self):
+        """The dots have new places on the screen (light.Wander)."""
+        if self.phone is None:
+            return
+        X, Y = self.grid
+        self.far = [np.hypot(X - dx, Y - dy) for dx, dy, _ in light.DOTS_MM]
+        self.states = {}                                        # lit dots -> their masks
 
     def flat(self, img, cam, H, R, t):
         """One camera's picture of the screen's surface (H the head's pose, R, t the phone's)."""

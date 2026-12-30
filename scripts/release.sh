@@ -2,14 +2,14 @@
 # Makes a ready-built phone app for a GitHub Release, so people can install it without
 # building it themselves.
 #
-#   ./release.sh 6            builds app version 6 into dist/: PhoneScreen-v6.apk and its sha256
-#   ./release.sh 6 --publish  ...and publishes it as GitHub release v6 (asks first)
+#   scripts/release.sh 6            builds app version 6 into dist/: PhoneScreen-v6.apk and its sha256
+#   scripts/release.sh 6 --publish  ...and publishes it as GitHub release v6 (asks first)
 #
 # Needs the 'dev' distrobox (Java, adb and the gh CLI logged in) and the Android build tools
 # (android/sdk-setup.sh). The APK is signed with ~/.config/phone-screen/app-key.jks: keep that
 # file safe, because every later release must use the same key to install over the old one.
 set -e
-cd "$(dirname "$0")"
+cd "$(dirname "$0")/.."
 V=$1
 case "$V" in ''|*[!0-9]*) echo "usage: $0 VERSION_NUMBER [--publish]"; exit 1 ;; esac
 export XDG_RUNTIME_DIR=/run/user/$(id -u)     # distrobox needs the real one (a desktop session may set its own)
@@ -34,5 +34,5 @@ if [ "$2" = --publish ]; then
     distrobox enter dev -- gh release create "v$V" "$PWD/$APK" "$PWD/$APK.sha256" \
         --title "Real Phone VR v$V" --notes "$NOTES" --target "$(git rev-parse HEAD)"
 else
-    echo "to publish it:  ./release.sh $V --publish"
+    echo "to publish it:  scripts/release.sh $V --publish"
 fi

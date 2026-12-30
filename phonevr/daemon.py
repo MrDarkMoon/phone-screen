@@ -1,14 +1,14 @@
 """Real Phone VR's background service: it waits quietly for the phone app's Start tracking,
-then runs the tracker (phone_screen.py) until tracking stops, and puts the headset back
+then runs the tracker (tracker.py) until tracking stops, and puts the headset back
 to normal.
 
 While waiting it keeps `adb reverse` set, so the phone app can reach it, and listens on
 the app's port. When the app says hello (it's tracking), the service lets go of the port,
-starts the camera feed (ft-camd) if it isn't running, and starts phone_screen.py, which
-takes the port over (the app reconnects within a second). phone_screen.py closes itself
+starts the camera feed (ft-camd) if it isn't running, and starts tracker.py, which
+takes the port over (the app reconnects within a second). tracker.py closes itself
 15 s after tracking stops; then the camera feed is stopped again if this started it.
 
-Run by systemd: ~/.config/systemd/user/phone-screen.service (see install.sh).
+Run by systemd: ~/.config/systemd/user/phone-screen.service (see scripts/install.sh).
 """
 import logging
 import os
@@ -18,10 +18,9 @@ import sys
 import time
 from pathlib import Path
 
-import device
-import video
+from phonevr.paths import ROOT
+from phonevr.phone import device, video
 
-HERE = Path(__file__).resolve().parent
 PORT = 8778
 CAMD = Path(os.environ.get('FRAMETOP', Path.home() / 'frametop')) / 'hands/build/ft-camd'
 LOG = Path.home() / '.local/state/phone-screen/daemon.log'
@@ -49,12 +48,16 @@ def wait_for_start():
     srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
     srv.bind(('127.0.0.1', PORT))
     srv.listen(1)
-    srv.settimeout(10)
-    conn, buf, last_reverse = None, b'', 0.0
+    srv.settimeout(3)
+    conn, buf, last_reverse, restored = None, b'', 0.0, False
     try:
         while True:
-            if time.monotonic() - last_reverse > 10:    # lost whenever the phone's Wi-Fi debugging reconnects
-                video.adb('reverse', 'tcp:%d' % PORT, 'tcp:%d' % PORT)
+            if time.monotonic() - last_reverse > (10 if restored else 3):   # lost whenever the phone's Wi-Fi debugging reconnects
+                if video.adb('reverse', 'tcp:%d' % PORT, 'tcp:%d' % PORT).returncode:
+                    restored = False
+                    video.reconnect(log.info)
+                elif not restored:      # a session cut off by the Wi-Fi leaves the phone's Home button off
+                    restored = video.ButtonsOff.restore()
                 last_reverse = time.monotonic()
             if conn is None:
                 try:
@@ -97,7 +100,7 @@ def run_tracking():
         time.sleep(2)
     say('Phone tracking on.')
     env = dict(os.environ, PHONE_EXIT_IDLE='15')
-    code = subprocess.call([sys.executable, '-u', str(HERE / 'phone_screen.py')], cwd=HERE, env=env)
+    code = subprocess.call([sys.executable, '-u', str(ROOT / 'main.py'), 'track'], cwd=ROOT, env=env)
     log.info('tracker ended (%d)', code)
     if started_camd:
         started_camd.terminate()
@@ -129,7 +132,3 @@ def main():
         log.info('the phone app started tracking')
         run_tracking()
         log.info('waiting for the phone app')
-
-
-if __name__ == '__main__':
-    main()
