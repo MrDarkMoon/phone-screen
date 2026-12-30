@@ -1,17 +1,19 @@
 """Tracking by light alone: six steady dots on the phone's black screen (the app's `dots` command), seen by the headset's two big tracking cameras. The dots say where the
 phone is and its heading; its tilt comes from its motion sensors.
 
-    venv/bin/python light.py      a made-up phone, moved about, with lamps and reflections
+    venv/bin/python -m phonevr.tracking.light      a made-up phone, moved about, with lamps and reflections
 """
 
+
+import random
+import time
 
 import cv2
 import numpy as np
 
-import cameras
-import device
-import solve
-from sensors import yaw_matrix
+from phonevr.phone import device
+from phonevr.tracking import cameras, solve
+from phonevr.tracking.sensors import yaw_matrix
 
 # x, y from the screen's centre, and the dot's width: one in each corner, and one at each side, so
 # a hand seldom leaves fewer than three. The top two are bigger: with the phone lying flat, that
@@ -28,6 +30,56 @@ def places(screen_mm):
 
 DOTS_MM = places(device.current.screen_mm)
 DOTS = np.array([[x, y, 0.0] for x, y, _ in DOTS_MM]) / 1000
+AT_FIRST = DOTS_MM
+
+
+class Wander:
+    """Moves all the lights together, too slowly to notice, so that none burns into an OLED screen:
+    a sideways and an up-and-down swing that don't keep step, begun somewhere else every time."""
+    EVERY = 10.0                            # s between steps, each about a quarter of a millimetre
+    SWINGS = 37 * 60.0, 23 * 60.0           # s
+    SPARE = 1.5                             # mm to leave to the screen's edge
+
+    def __init__(self):
+        self.began, self.last = [random.uniform(0, s) for s in self.SWINGS], 0.0
+
+    def step(self, now):
+        """True if the lights' places have changed."""
+        if now - self.last < self.EVERY:
+            return False
+        self.last = now
+        room = [max(0.0, side / 2 - max(abs(d[k]) + d[2] / 2 for d in AT_FIRST) - self.SPARE)
+                for k, side in enumerate(device.current.screen_mm)]
+        move(*(r * float(np.sin(2 * np.pi * (now + b) / s)) for r, b, s in zip(room, self.began, self.SWINGS)))
+        return True
+
+
+def move(dx, dy):
+    global DOTS_MM, DOTS
+    DOTS_MM = tuple((x + dx, y + dy, d) for x, y, d in AT_FIRST)
+    DOTS = np.array([[x, y, 0.0] for x, y, _ in DOTS_MM]) / 1000
+
+
+class Rest:
+    """The lights go out while the phone lies about unseen, but for a short look every few seconds;
+    picked up or touched, they're all back at once."""
+    AFTER = 45.0                            # s without being found
+    LOOK, ROUND = 1.5, 6.0                  # s lit, out of so many
+    DARK = 'dots 0 0 0'
+
+    def __init__(self):
+        self.awake = time.monotonic()
+        self.resting = False
+
+    def update(self, now, found, stirred):
+        """found: when the phone was last found; stirred: it's being moved or touched. True if the
+        lights should be out now."""
+        self.awake = max(self.awake, found, now if stirred else 0.0)
+        idle = now - self.awake - self.AFTER
+        self.resting = idle > 0 and idle % self.ROUND < self.ROUND - self.LOOK
+        return self.resting
+
+
 SURE = 4                            # finds in a row at the start before the heading is trusted
 NEED = 3                            # this many of them, in their places, or it's not the phone
 SAME = 0.020                        # s: pictures this close together are of the same moment

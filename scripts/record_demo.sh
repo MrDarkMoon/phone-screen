@@ -2,12 +2,12 @@
 # Records what you really see in the headset (SteamVR's own copy of one eye: passthrough,
 # the phone's screen, everything), then makes a GIF of it for the README.
 #
-#   ./record_demo.sh [SECONDS] [NAME]      default 15 seconds, name "demo"
+#   scripts/record_demo.sh [SECONDS] [NAME]      default 15 seconds, name "demo"
 #
 # Writes docs/NAME.mp4 (the recording) and docs/NAME.gif. The headset must be worn: its
 # view is black while the display is off. Needs ffmpeg with libx264.
 set -e
-cd "$(dirname "$0")"
+cd "$(dirname "$0")/.."
 SECS=${1:-15}
 NAME=${2:-demo}
 DEV=/dev/video99            # SteamVR's v4l2cam: one eye, the full picture, 1920x1080

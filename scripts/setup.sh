@@ -1,7 +1,7 @@
 #!/bin/sh
 # The Python packages and scrcpy's server. The installer runs this; it's safe to run again.
 set -e
-cd "$(dirname "$0")"
+cd "$(dirname "$0")/.."
 venv/bin/python -c '' 2>/dev/null || rm -rf venv         # made by an older Python that's gone
 [ -d venv ] || python3 -m venv venv
 venv/bin/python -m pip install -q --disable-pip-version-check -r requirements.txt

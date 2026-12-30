@@ -14,17 +14,32 @@ import sys
 import time
 from pathlib import Path
 
-import frametop
+from phonevr import frametop
 
 HERE = Path(__file__).resolve().parent
 PKG = 'app.phonescreen'
 MENU = Path.home() / '.local/share/applications/real-phone-vr-setup.desktop'
 ENV = dict(os.environ, XDG_RUNTIME_DIR='/run/user/%d' % os.getuid())
 TITLE = 'Real Phone VR'
+HOME_COPY = Path.home() / '.local/share/phone-screen/home/home.json'
+
+
+GERMAN = next((os.environ[k] for k in ('LC_ALL', 'LC_MESSAGES', 'LANG') if os.environ.get(k)), '').startswith('de')
+
+
+def tr(text):
+    """The German for one of our sentences (installer_de.py), if that's the headset's language."""
+    if GERMAN:
+        from phonevr.installer_de import german
+        return german(text)
+    return text
 
 
 class Stop(Exception):
     """Setup can't go on; the message says what to do."""
+
+    def __init__(self, text):
+        super().__init__(tr(text))
 
 
 # ---- asking and telling: windows where there's a desktop, or else the terminal
@@ -37,26 +52,29 @@ def kdialog(*args):
 
 
 def say(text):
-    print('  ' + text, flush=True)
+    print('  ' + tr(text), flush=True)
 
 
 def tell(text):
+    text = tr(text)
     if WINDOWS:
         kdialog('--msgbox', text)
     else:
         print('\n' + text)
-        input('Press Enter to go on. ')
+        input(tr('Press Enter to go on. '))
 
 
 def ask(text, yes='Yes', no='No'):
+    text, yes, no = tr(text), tr(yes), tr(no)
     if WINDOWS:
         return kdialog('--yesno', text, '--yes-label', yes, '--no-label', no).returncode == 0
     print('\n' + text)
-    return input('%s? [y/n] ' % yes).strip().lower().startswith('y')
+    return input('%s? [%s] ' % (yes, 'j/n' if GERMAN else 'y/n')).strip().lower()[:1] in ('y', 'j')
 
 
 def enter(text):
     """A typed answer, or None if they gave up."""
+    text = tr(text)
     if WINDOWS:
         r = kdialog('--inputbox', text)
         return r.stdout.strip() if r.returncode == 0 else None
@@ -90,7 +108,7 @@ def packages():
     if ok and ok.returncode == 0 and (HERE / 'scrcpy-server-v4.1').exists():
         return
     say('Getting the Python packages (about 100 MB, a minute or two)...')
-    if subprocess.run([str(HERE / 'setup.sh')], env=ENV, cwd=HERE).returncode:
+    if subprocess.run([str(HERE / 'scripts/setup.sh')], env=ENV, cwd=HERE).returncode:
         raise Stop('The Python packages could not be fetched. Check the internet connection and run the setup again.')
 
 
@@ -158,6 +176,8 @@ HOW = '''Get your phone ready. It must be on the same Wi-Fi as the headset.
 3. Turn on "Wireless debugging", and tap its name to open it.
 4. Tap "Pair device with pairing code". Leave that open.
 
+On a Samsung, "Auto Blocker" (Settings, Security and privacy) has to be off for this. It protects the phone, so turn it back on when you're done with VR.
+
 Then press OK here.'''
 
 
@@ -224,6 +244,7 @@ def app(name):
     apk, new = our_apk()
     old = installed(name)
     if apk is None or old >= new:
+        allow_debugging(name)
         return
     if not ask('%s the Real Phone VR app on your phone now?' % ('Update' if old else 'Install')
                + ('\n\nIf the phone is tracking, that will stop.' if old else ''), 'Update' if old else 'Install', 'Not now'):
@@ -238,11 +259,20 @@ def app(name):
         adb('-s', name, 'uninstall', PKG)
         r = adb('-s', name, 'install', '-g', apk, timeout=180)
     if installed(name) < new:
-        raise Stop('The phone did not take the app: ' + ((r.stderr or r.stdout).strip().splitlines() or ['no answer'])[-1])
+        raise Stop('The phone did not take the app. On a Samsung, Auto Blocker may be in the way. ' + ((r.stderr or r.stdout).strip().splitlines() or ['no answer'])[-1])
+
+
+    allow_debugging(name)
+
+
+def allow_debugging(name):
+    """The phone app may then switch wireless debugging on when tracking starts; the headset switches it
+    off again at the end. It uses the right for nothing else."""
+    adb('-s', name, 'shell', 'pm grant --user 0 %s android.permission.WRITE_SECURE_SETTINGS' % PKG)
 
 
 def service():
-    r = sh(HERE / 'install.sh')
+    r = sh(HERE / 'scripts/install.sh')
     if r.returncode:
         raise Stop('The background service could not be started: ' + r.stderr.strip()[-200:])
     MENU.parent.mkdir(parents=True, exist_ok=True)
@@ -251,7 +281,7 @@ def service():
 
 
 def home_screen(name):
-    if (HERE / 'home/home.json').exists():
+    if (HOME_COPY).exists():
         return
     if not ask('Copy your phone\'s home screen, so it looks the same in VR?\n\n'
                'It takes over the phone for a minute or two. Unlock it first, and don\'t touch it until it\'s done. '
@@ -259,8 +289,8 @@ def home_screen(name):
         return
     say('Copying the home screen. Please leave the phone alone...')
     env = dict(ENV, PHONE_SERIAL=name)
-    r = subprocess.run([str(HERE / 'venv/bin/python'), '-u', 'homecap.py'], env=env, cwd=HERE, capture_output=True, text=True)
-    if r.returncode or not (HERE / 'home/home.json').exists():
+    r = subprocess.run([str(HERE / 'venv/bin/python'), '-u', 'main.py', 'home'], env=env, cwd=HERE, capture_output=True, text=True)
+    if r.returncode or not (HOME_COPY).exists():
         tell('The home screen could not be copied. Everything else still works: swipe up in VR to see all your apps.')
 
 
@@ -276,7 +306,7 @@ def check():
             rows.append(('App on the phone (version %d of %d)' % (installed(names[0]), our_apk()[1]), installed(names[0]) >= our_apk()[1] > 0))
     except Stop as e:
         rows.append((str(e), False))
-    rows.append(('Copy of the home screen', (HERE / 'home/home.json').exists()))
+    rows.append(('Copy of the home screen', (HOME_COPY).exists()))
     for name, ok in rows:
         print('  %s  %s' % ('ok     ' if ok else 'MISSING', name))
     return all(ok for _, ok in rows)
@@ -286,7 +316,7 @@ def remove():
     if not ask('Take Real Phone VR off this headset?\n\nThe app on your phone stays: remove it there like any other app.',
                'Remove it', 'Keep it'):
         return
-    sh(HERE / 'install.sh', 'remove')
+    sh(HERE / 'scripts/install.sh', 'remove')
     MENU.unlink(missing_ok=True)
     if (HERE / '.git').exists():
         say('The service is off. The folder is a git checkout, so it was left: %s' % HERE)

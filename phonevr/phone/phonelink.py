@@ -18,9 +18,8 @@ import threading
 import time
 import uuid
 
-import device
-import sensors
-import video
+from phonevr.phone import device, video
+from phonevr.tracking import sensors
 
 PORT = 8778
 SERVICE = uuid.UUID('5c3a7c1e-3c0b-4c55-9d53-8f1a7b0e2d13')     # the phone app's Bluetooth service
@@ -62,6 +61,7 @@ class PhoneLink(sensors.PhoneSensors):
         self.conn = None
         self.lock = threading.Lock()
         self.tracking = False
+        self.lent = False           # the phone app switched Wi-Fi debugging on for this session
         self.starts = 0             # times the app has started tracking: its heading may be new each time
         self.pings = collections.deque(maxlen=60)       # (round trip, offset) of the last ~30 s
         self.offset = None          # our time minus the phone's, seconds
@@ -215,7 +215,10 @@ class PhoneLink(sensors.PhoneSensors):
             self.newest, self.when = 0, 0.0
             self.starts += 1
             self.tracking = True
+            self.lent = False
             self.log('phone app tracking: %s%s' % (phone.describe(), ''.join('; ' + n for n in notes)))
+        elif kind == 'debugging':
+            self.lent = True
         elif kind == 'stopped':
             self.tracking = False
             self.log('phone app stopped tracking')

@@ -1,5 +1,5 @@
 # Personal and generated: never published
-venv/
+venv
 __pycache__/
 home/
 *.jks

@@ -7,5 +7,5 @@ SDK=$HOME/Android/sdk
 J=$SDK/platforms/android-36/android.jar
 rm -rf build && mkdir -p build
 javac -Xlint:-options --release 17 -cp $J -d build src/AppList.java src/Status.java
-$SDK/build-tools/36.0.0/d8 --release --min-api 33 --lib $J --output ../../applist.jar build/*.class
+$SDK/build-tools/36.0.0/d8 --release --min-api 33 --lib $J --output ../../phonevr/phone/applist.jar build/*.class
 rm -rf build

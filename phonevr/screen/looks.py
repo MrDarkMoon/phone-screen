@@ -1,15 +1,13 @@
 """The pull-down and the open apps, drawn like the phone's own (Android 16 on a Pixel). Sizes are
 in the phone's pixels, on a screen 1008 wide; drawn at twice our size and reduced, so it's smooth.
 The font and the four tile icons come from the phone itself (homecap.py keeps them in home/ui)."""
-import base64
-import io
 import time
 from pathlib import Path
 
 import numpy as np
 from PIL import Image, ImageDraw, ImageEnhance, ImageFilter, ImageFont, ImageOps
 
-import panels
+from phonevr.screen import panels
 
 UI = Path.home() / '.local/share/phone-screen/home/ui'
 WIDE = 1008
@@ -28,6 +26,11 @@ def font(size, weight=500):
             f = panels.font(k[0], 'Medium' if weight > 450 else 'Regular')
         FONTS[k] = f
     return FONTS[k]
+
+
+def ready():
+    """Did the phone give us its look? Only a Pixel does; others get shade.py's own."""
+    return (UI / 'font.ttf').exists() and (UI / 'tile3.png').exists()
 
 
 def ago(ms, now=None):
@@ -227,22 +230,6 @@ def shade(state, icons, names, size, wall=None):
 def hit(spots, x, y):
     """The last thing drawn at (x, y), as it's on top."""
     return next((what for (x0, y0, x1, y1), what in reversed(spots) if x0 <= x <= x1 and y0 <= y <= y1), None)
-
-
-def parse_media(out):
-    """What's playing, as applist.jar's Status prints it."""
-    v = dict(line.split('\t', 1) for line in out.splitlines() if '\t' in line)
-    if not v.get('title'):
-        return None
-    m = dict(package=v.get('package', ''), title=v['title'], artist=v.get('artist', ''), playing=v.get('playing') == 'true', art=None)
-    for k in ('duration', 'position', 'actions'):
-        m[k] = int(v.get(k) or 0)
-    if v.get('art'):
-        try:
-            m['art'] = Image.open(io.BytesIO(base64.b64decode(v['art']))).convert('RGB')
-        except (OSError, ValueError):
-            pass
-    return m
 
 
 # ---- the open apps: big cards side by side, the last one used on the right, as on the phone

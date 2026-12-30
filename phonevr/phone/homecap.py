@@ -10,62 +10,112 @@ import re
 import sys
 import time
 from pathlib import Path
+from xml.etree import ElementTree
 
 import cv2
 import numpy as np
 
-import applist
-import video
+from phonevr.phone import applist, video
 
 OUT = Path.home() / '.local/share/phone-screen/home'
-NODE = re.compile(r'<node [^>]*?text="([^"]*)"[^>]*?package="([^"]*)"[^>]*?content-desc="([^"]*)"'
-                  r'[^>]*?clickable="true"[^>]*?bounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]"')
-LAUNCHER = 'com.google.android.apps.nexuslauncher'
+LAUNCHERS = ('com.google.android.apps.nexuslauncher', 'com.sec.android.app.launcher')     # Pixel, Samsung
+FOLDER = re.compile(r'^(folder|ordner)\b|\b(folder|ordner)$', re.I)      # as the launcher describes one (English, German)
+NEWS = re.compile(r',\s*\d+\+?\s*(notifications?|benachrichtigung(en)?)\b.*$', re.I)       # "Mail, 3 notifications"
 
 
 def sh(*args):
     return video.adb('shell', *args)
 
 
-def snap(name):
-    """Screenshot of the real display and its clickable items."""
+def snap(name, apps=()):
+    """Screenshot of the real display and its clickable items. An app may be called a folder
+    too (Samsung's Secure Folder): one of the known apps is never taken for one."""
     raw = video.adb_bytes('exec-out', 'screencap', '-p')
     (OUT / (name + '.png')).write_bytes(raw)
     sh('uiautomator', 'dump', '/sdcard/ps-home.xml')
     xml = video.adb('exec-out', 'cat', '/sdcard/ps-home.xml').stdout
-    items = []
-    for text, pkg, desc, x0, y0, x1, y1 in NODE.findall(xml):
-        box = [int(x0), int(y0), int(x1), int(y1)]
-        label = text or desc
-        if desc.startswith('Folder:'):
+    return parse(xml, apps)
+
+
+def parse(xml, apps=()):
+    """The clickable items on it. A Pixel's icon is one node with the app's name for text; Samsung's
+    is a box (icon_container, folder_icon_container) described by the name, with the text inside."""
+    items, known = [], {a.lower() for a in apps}
+    for node in ElementTree.fromstring(xml[xml.index('<hierarchy'):xml.rindex('>') + 1]).iter('node'):
+        a = node.attrib
+        if a.get('clickable') != 'true' or a['class'].endswith('EditText'):       # (an open folder's name)
+            continue
+        pkg, kind = a['package'], a['resource-id'].rpartition('/')[2]
+        box = [int(v) for v in re.findall(r'-?\d+', a['bounds'])]
+        desc = NEWS.sub('', a['content-desc'])
+        label = a['text'] or desc
+        if pkg not in LAUNCHERS:
+            if pkg != 'com.android.systemui' and (not apps or pkg in apps.values()):      # a widget with an app behind it
+                items.append(dict(kind='package', package=pkg, label=label, box=box))
+        elif kind == 'folder_icon_container' or FOLDER.search(desc) and label.lower() not in known:
             items.append(dict(kind='folder', label=desc, box=box))
-        elif pkg == LAUNCHER and text:
+        elif a['text'] or kind == 'icon_container' and desc:
             items.append(dict(kind='app', label=label, box=box))
-        elif pkg != LAUNCHER and pkg != 'com.android.systemui':
-            items.append(dict(kind='package', package=pkg, label=label, box=box))
     return items
 
 
-def resolve(items, apps):
-    """The app behind each name (home.py puts it right again when the app list is newer)."""
-    names = {}
-    for pkg, label, _ in apps:
-        names.setdefault(applist.key(label), pkg)
+# names that say too little of the package's
+KNOWN = {'taschenrechner': 'com.sec.android.app.popupcalculator', 'calculator': 'com.sec.android.app.popupcalculator',
+            'yt music': 'com.google.android.apps.youtube.music', 'youtube music': 'com.google.android.apps.youtube.music',
+            'ebay': 'com.ebay.mobile', 'onedrive': 'com.microsoft.skydrive', 'post & dhl': 'de.dhl.paket',
+            'ps app': 'com.scee.psxandroid', 'playstation app': 'com.scee.psxandroid'}
+
+
+def sleeper(label, asleep):
+    """The sleeping app with this name, going by its package's (they're listed without names), if
+    just one fits."""
+    name = re.sub(r'[^a-z0-9]', '', label)
+    if len(name) < 3:
+        return None
+    for fits in (lambda p: name in p.split('.'), lambda p: len(name) > 3 and '.' + name in p,
+                 lambda p: len(name) > 6 and name in p.replace('.', '')):       # com.maker.home: "Maker Home"
+        found = [p for p in asleep if fits(p.lower())]
+        if found:
+            return found[0] if len(found) == 1 else None
+    return None
+
+
+def words(text):
+    return ' %s ' % ' '.join(re.findall(r'\w+', text))
+
+
+def resolve(items, apps, asleep={}):
+    norm = {k.replace('\xad', '').lower(): v for k, v in apps.items()}
     for it in items:
-        if it['kind'] == 'app':
-            it['package'] = names.get(applist.key(it['label']))
+        if it['kind'] != 'app':
+            continue
+        label = it['label'].replace('\xad', '').lower()
+        pkg = norm.get(label)
+        if pkg is None and (KNOWN.get(label) in asleep or KNOWN.get(label) in apps.values()):
+            pkg = KNOWN[label]
+        pkg = pkg or sleeper(label, asleep)
+        if pkg is None and len(label) > 2:      # "Play Store" is "Google Play Store", "Files" is "Files by Google"...
+            near = sorted((k for k in norm if len(k) > 2 and (words(label) in words(k) or words(label).startswith(words(k)))
+                           and max(len(k), len(label)) < 3 * min(len(k), len(label)) + 6), key=len)
+            pkg = norm[near[0]] if near else None
+        it['package'] = pkg
+        if pkg in asleep:
+            it['activity'] = asleep[pkg]
 
 
-def folder(name, apps, log):
+def folder(name, apps, asleep, log):
     """The open folder's pages: it's flipped through until a page comes twice."""
-    pages, last = [], None
+    pages, last, behind = [], None, None
     for k in range(8):
         page = name if k == 0 else '%s-%d' % (name, k + 1)
-        items = snap(page)
-        if any(i['kind'] != 'app' for i in items):          # the swipe closed the folder: that's the home screen
+        items = snap(page, apps)
+        others = sorted(i['label'] for i in items if i['kind'] != 'app')
+        behind = others if behind is None else behind
+        if others != behind:                                # the swipe closed the folder: that's the home screen
             (OUT / (page + '.png')).unlink()
             break
-        resolve(items, apps)
+        items = [i for i in items if i['kind'] == 'app']
+        resolve(items, apps, asleep)
         items = [i for i in items if i['package']]          # the folder's own name isn't an app
         sig = [(i['label'], i['box']) for i in items]
         if sig == last:
@@ -109,7 +159,8 @@ def ui(log):
 def capture(log=print):
     OUT.mkdir(parents=True, exist_ok=True)
     applist.fetch()
-    apps = applist.load()
+    apps = {label: pkg for pkg, label, _ in reversed(applist.load())}
+    asleep = applist.asleep()
     log('home copy: %d apps known' % len(apps))
     sh('input', 'keyevent', 'HOME')
     time.sleep(0.6)
@@ -117,20 +168,20 @@ def capture(log=print):
     time.sleep(1.2)
     pages, last = [], None
     for n in range(6):
-        items = snap('page%d' % n)
+        items = snap('page%d' % n, apps)
         sig = [(i['label'], i['box']) for i in items]
         if sig == last:
             (OUT / ('page%d.png' % n)).unlink()
             break
         last = sig
-        resolve(items, apps)
+        resolve(items, apps, asleep)
         for k, it in enumerate(items):
             if it['kind'] != 'folder':
                 continue
             x0, y0, x1, y1 = it['box']
             sh('input', 'tap', str((x0 + x1) // 2), str((y0 + y1) // 2))
             time.sleep(1.0)
-            it['pages'] = folder('page%d-folder%d' % (n, k), apps, log)
+            it['pages'] = folder('page%d-folder%d' % (n, k), apps, asleep, log)
             sh('input', 'keyevent', 'BACK')
             time.sleep(0.8)
         pages.append(dict(image='page%d.png' % n, items=items))

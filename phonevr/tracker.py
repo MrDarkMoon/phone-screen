@@ -9,7 +9,6 @@ and is drawn as a SteamVR overlay at the phone's pose (sharedtex.py).
 import collections
 import logging
 import os
-import sys
 import threading
 import time
 from pathlib import Path
@@ -18,22 +17,16 @@ import cv2
 import numpy as np
 import openvr
 
-import cameras
-import device
-import fusion
-import hand
-import headhist
-import home
-import light
-import phonelink
-import sharedtex
-import video
-from sensors import yaw_matrix
+from phonevr.phone import device, phonelink, video
+from phonevr.screen import body, home, pointer, sharedtex
+from phonevr.tracking import cameras, dimmer, fusion, hand, headhist, light, steady
+from phonevr.tracking.sensors import yaw_matrix
 
 HOME = Path.home()
 LOG_DIR = HOME / '.local/state/phone-screen'
 log = logging.getLogger('phone-screen')
 
+UNSEEN = 15.0       # s: not found for so long, the phone isn't in use in VR: its Home gesture works again
 LEAD = 0.03         # s: how far ahead to draw, if SteamVR doesn't say when the next picture is shown
 TRIM = -0.045       # s: match the phone as seen: the headset's camera picture of it is this much late (measured 2026-12-30)
 HOLD = 0.8          # s: how long the screen stays, where it was, once the lights are gone
@@ -51,6 +44,34 @@ def mat34(M):
     return m
 
 
+# which window has the focus on the apps' display
+FOCUS = ("D=$(dumpsys display | grep -oE 'DisplayInfo.\"scrcpy[^,]*, displayId [0-9]+' | grep -oE '[0-9]+$' | tail -1); "
+         "dumpsys window displays | grep -E 'mDisplayId=|mCurrentFocus=' | grep -A9 \"mDisplayId=$D \" | grep -m1 mCurrentFocus=")
+
+
+def bare(focus):
+    """Is it Android's own launcher, with no app over it? (Its app list and open apps are other
+    windows.) Pixels: SecondaryDisplayLauncher; Samsung: DeX's SecondaryLauncher."""
+    return bool(focus) and ('SecondaryDisplayLauncher' in focus or 'SecondaryLauncher' in focus)
+
+
+# Samsung's Auto Blocker ends Wi-Fi debugging, and us with it, when it switches itself back on. The
+# phone app isn't allowed to read when that is, but adb is.
+BLOCKER = ('echo "$(cut -d. -f1 /proc/uptime) $(settings get secure rampart_auto_enabled_deadline_elapsed) '
+           '$(settings get secure rampart_main_switch_enabled) $(settings get secure rampart_auto_enabled_switch_enabled)"')
+WARN = 5                        # minutes before
+
+
+def blocker_in(answer):
+    """Minutes until Auto Blocker switches itself on, or None if it won't (or this is no Samsung)."""
+    try:
+        up, deadline, on, auto = (int(v) for v in answer.split())
+    except (AttributeError, ValueError):
+        return None
+    left = deadline / 1000 - up
+    return left / 60 if not on and auto and left > 0 else None
+
+
 class App:
     def __init__(self):
         self.ov = openvr.IVROverlay()
@@ -58,7 +79,14 @@ class App:
         self.handle = self.ov.createOverlay('phonescreen.screen', 'Phone screen')
         self.ov.setOverlaySortOrder(self.handle, 5)
         self.tex = sharedtex.SharedTexture(self.ov, self.handle)
+        self.body = self.pose = None        # pose: where the phone's screen is, or was last (4x4, portrait)
+        if os.environ.get('PHONE_BODY') != '0':
+            try:
+                self.body = body.Body(self.ov, device.current, log.info)
+            except Exception:
+                log.exception('no phone body')
         self.rec = open(LOG_DIR / 'track.csv', 'w', buffering=1) if os.environ.get('PHONE_REC') else None
+        self.sideways = 0           # quarter turns from portrait to the picture
         self.fingers = {}           # touches on the real screen: pointer -> (x, y) mm from its centre
         self.phone = phonelink.PhoneLink(log=log.info, on_touch=self.on_touch, on_phone=self.on_phone)
         threading.Thread(target=self.keep_reverse, daemon=True).start()
@@ -67,27 +95,33 @@ class App:
         self.video = video.PhoneVideo(max_size=900, log=log.info, new_display=device.current.display, audio=True)
         self.home = home.Home(self.video, log=log.info, link=self.phone)
         threading.Thread(target=self.watch_apps, daemon=True).start()
+        threading.Thread(target=self.watch_blocker, daemon=True).start()
         self.buttons = video.ButtonsOff(log=log.info)
         self.buttons_next = 0.0
+        self.ending = False         # Auto Blocker is about to cut us off: the Home button has to be back by then
         hmd = openvr.k_unTrackedDeviceIndex_Hmd
         self.period = 1 / (self.sys.getFloatTrackedDeviceProperty(hmd, openvr.Prop_DisplayFrequency_Float) or 90.0)
         self.to_light = self.sys.getFloatTrackedDeviceProperty(hmd, openvr.Prop_SecondsFromVsyncToPhotons_Float)
 
+        self.pointer = pointer.Pointer(self.ov, self.sys, self.handle, self.touch, self.scroll, self.home.back, log.info)
         self.cams = cameras.Cameras()
         self.heads = headhist.HeadHistory(self.sys)
         self.fusion = fusion.PositionFusion()
+        self.steady = steady.Steady()
         self.hand = hand.Hand()
         self.start = 0              # which of the app's starts self.finder belongs to
         self.finder, self.switch = light.DotFinder(), light.DotSwitch()
+        self.wander, self.rest, self.dimmer = light.Wander(), light.Rest(), dimmer.Dimmer(log.info)
         self.sights = collections.deque()   # (time, centre, covariance): from the cameras' thread
         self.counts = collections.Counter() # what became of the camera pictures, for the log
         self.lights_sent = 0.0
 
         self.seen = 0.0             # when the phone was last found
-        self.sideways = 0           # quarter turns from portrait to the picture
         self.placed = self.shown = False
+        self.wide = self.texel = None       # the shape the picture must have (width / height); the one its pixels have now
         self.home_version = self.hand_version = self.frame_no = -1
-        self.uploaded = 0.0
+        self.uploaded = self.pictured = self.gap = 0.0      # gap: the longest wait for a new picture, s
+        self.pictures = 0
         threading.Thread(target=self.sight_loop, daemon=True).start()
 
     # ---- the phone's side
@@ -99,12 +133,22 @@ class App:
             self.fingers.pop(pid, None)
         else:
             self.fingers[pid] = (x - 0.5) * w, (0.5 - y) * h
+        if self.sideways:               # the picture lies across the phone (picture_axes): so do its touches
+            x, y = (y, 1 - x) if self.sideways > 0 else (1 - y, x)
+        self.touch(action, pid, x, y, p)
+
+    def touch(self, action, pid, x, y, p):
+        """A touch at (x, y) of the shown picture, 0-1: a finger's, or the controller's."""
         if not self.home.touch(action, pid, x, y, p):
             self.video.touch({'down': video.DOWN, 'up': video.UP, 'move': video.MOVE}[action], pid & 0xffff, x, y, p)
 
+    def scroll(self, x, y, dx, dy):
+        if not self.home.wheel(dx, dy):
+            self.video.scroll(x, y, dx, dy)
+
     def on_phone(self, phone):
         """The app said hello with a different phone than the one we started with."""
-        if light.places(phone.screen_mm) != light.DOTS_MM:
+        if light.places(phone.screen_mm) != light.AT_FIRST:
             log.info('another size of phone: starting again for it')
             self.buttons.set(False)
             os._exit(0)                     # the service starts us again when the app says hello
@@ -120,21 +164,43 @@ class App:
             if self.phone.connected:
                 away = 0
             else:
-                video.adb('reverse', 'tcp:%d' % phonelink.PORT, 'tcp:%d' % phonelink.PORT)
+                if video.adb('reverse', 'tcp:%d' % phonelink.PORT, 'tcp:%d' % phonelink.PORT).returncode:
+                    video.reconnect(log.info)
                 away += 1
             time.sleep(5 if away < 12 else 20)
+
+    def watch_blocker(self):
+        """Say it in VR, and on the phone's start screen, before Auto Blocker ends the session."""
+        shell, warned = video.Shell(), False
+        while True:
+            time.sleep(20)
+            if not self.phone.tracking:
+                continue
+            left = blocker_in(shell.run(BLOCKER))
+            self.phone.send('blocker %d' % (-1 if left is None else left))
+            self.ending = left is not None and left < 1.5
+            if left is None or left > WARN:
+                warned = False
+            elif not warned:
+                warned = True
+                log.info('Auto Blocker switches itself on in %.0f min', left)
+                self.home.say('Auto Blocker: %d min' % round(left), 8.0)
 
     def watch_apps(self):
         """Back to our home screen when the open app closes (Android shows its own launcher).
         Asked through one adb shell kept open, not a new adb each time."""
-        shell = video.Shell()
+        shell, empty = video.Shell(), 0
         while True:
-            time.sleep(1.5)
-            if self.home.mode != 'app' or time.monotonic() - self.home.opened < 3:
+            time.sleep(0.6 if self.home.up else 0.2)
+            if self.home.mode != 'app' or time.monotonic() - self.home.opened < 0.4:
                 continue
-            out = shell.run('dumpsys activity activities | grep -A3 "^Display #[1-9]" | grep topResumed')
-            if out and 'SecondaryDisplayLauncher' in out:
-                self.home.go_home()
+            opened, focus = self.home.opened, shell.run(FOCUS)
+            if not focus or opened != self.home.opened:
+                continue
+            # nothing has the focus: no launcher there (device.plain) and no app, or one app follows another
+            empty = empty + 1 if 'mCurrentFocus=null' in focus else 0
+            if 'Window{' in focus or empty >= 3 and device.current.plain:
+                self.home.on_top(empty > 0 or bare(focus))
 
     # ---- the cameras' side, in its own thread
 
@@ -149,8 +215,11 @@ class App:
                     self.finder, self.switch = light.DotFinder(), light.DotSwitch()
                     self.finder.dark = self.switch.off
                     self.fingers.clear()
+                    self.rest, self.dimmer = light.Rest(), dimmer.Dimmer(log.info)
+                    self.phone.send('bright 1')
                     self.lights_sent = 0.0
-                if not self.switch.started and time.monotonic() - self.lights_sent > 2:
+                self.care(time.monotonic())
+                if not self.switch.started and not self.rest.resting and time.monotonic() - self.lights_sent > 2:
                     self.lights_sent = time.monotonic()
                     self.phone.send(self.switch.line())
                 obs = light.look(self.cams, self.window)
@@ -161,6 +230,20 @@ class App:
             except Exception:
                 log.exception('camera search failed')
                 time.sleep(1)
+
+    def care(self, now):
+        """Spare the phone's screen: the lights wander, and go out while nobody uses it."""
+        moved = self.wander.step(now)
+        if moved:
+            self.hand.moved()
+        was = self.rest.resting
+        rest = self.rest.update(now, self.seen, bool(self.fingers) or self.phone.turned() > 0.035)
+        if rest != was or moved and not rest:
+            self.phone.send(light.Rest.DARK if rest else self.switch.line())
+
+        b = self.dimmer.update(now, self.seen)
+        if b is not None:
+            self.phone.send('bright %.2f' % b)
 
     def window(self, cam, t):
         H = self.heads.at(t)
@@ -191,6 +274,7 @@ class App:
                 self.phone.send(self.switch.line())
                 log.info('phone found')
             self.sights.append((t, centre, cov))
+            self.dimmer.sample(now, dots)
             if self.rec:        # A: how far the sensors' tilt was put right (degrees), and how silent they were
                 self.rec.write('A,%.4f,%.2f,%.3f,%d\n' % (t, f.lean, silent, dots))
                 # F: a sighting (time, cameras, centre, covariance); Y: the heading, the sensors' turn
@@ -198,6 +282,7 @@ class App:
                 self.rec.write('Y,%.5f,%.5f,%d,%s\n' % (t, f.yaw, cams, ','.join('%.5f' % v for v in S.ravel())))
         else:
             self.counts[f.why] += 1
+            self.dimmer.sample(now, 0)
             if self.rec:        # N: nothing found (time, how far off the worst light was, sensor silence, why)
                 self.rec.write('N,%.4f,%.1f,%.3f,%s\n' % (t, f.off, silent, f.why))
             if not self.switch.started or times[0] - f.held > 0.05:
@@ -245,33 +330,65 @@ class App:
         if self.hand.cut is not None and now - self.seen > 0.25 and not covered:
             self.hand.clear_hand()
         frame = self.video.frame
-        app = self.home.mode == 'app'
+        app = self.home.live(now, self.video.frame_no)
         here = now - self.seen < (COVERED if covered else HOLD) and self.phone.fresh(SILENT)
         if here:
             landscape = bool(app and frame and frame[1] > frame[2])
             R = self.finder.R           # as the lights showed it, if the sensors have gone quiet
             if R is None or self.phone.silent(now) < 0.12:
                 R = yaw_matrix(self.finder.yaw) @ self.phone.R_ahead(aim)
+            centre, R = self.steady.step(aim, self.fusion.position(aim), R)
+            self.pose = np.eye(4)
+            self.pose[:3, :3], self.pose[:3, 3] = R, centre
             R, self.sideways = self.picture_axes(R, landscape)
             M = np.eye(4)
             M[:3, :3] = R
-            M[:3, 3] = self.fusion.position(aim) + R[:, 2] * 0.002
+            M[:3, 3] = centre + R[:, 2] * (0.0001 if self.body else 0.002)  # just over the body's front (body.py)
             sw, sh = device.current.screen_m
+            self.wide = sh / sw if landscape else sw / sh
             self.ov.setOverlayWidthInMeters(self.handle, float(sh if landscape else sw))
             self.ov.setOverlayTransformAbsolute(self.handle, openvr.TrackingUniverseStanding, mat34(M))
             self.placed = True
             if self.rec:            # D: what's drawn (when it's seen, less LEAD; centre, screen axes)
                 self.rec.write('D,%.4f,%.5f,%.5f,%.5f,%s\n' % (aim - LEAD, *M[:3, 3], ','.join('%.5f' % v for v in R.T.ravel())))
-        self.home.tick()
+        self.home.tick(now)
         self.paint(now, app, frame)
         show = here and self.placed and (frame is not None or not app)
         if show != self.shown:
             self.shown = show
             (self.ov.showOverlay if show else self.ov.hideOverlay)(self.handle)
             log.info('screen %s', 'shown' if show else 'hidden')
+        self.draw_body(now, here)
+        self.pointer.step(now, self.fusion.position(aim) if show else None)
         if now > self.buttons_next:
             self.buttons_next = now + 2
-            self.buttons.set(self.phone.tracking)
+            self.buttons.set(self.phone.tracking and now - self.seen < UNSEEN and not self.ending)
+
+    def draw_body(self, now, here):
+        """The phone's body round the screen; it stays where the phone was put down."""
+        if not self.body:
+            return
+        try:
+            head = self.heads.at(now)
+            self.body.step(now, self.pose, None if head is None else head[:3, 3], here,
+                           self.seen if self.phone.tracking else 0.0, self.phone.turned() > 0.035,
+                           not self.phone.fresh(SILENT), device.current, mat34)
+        except Exception:               # the screen matters more
+            log.exception('phone body switched off')
+            broken, self.body = self.body, None
+            try:
+                broken.close()
+            except Exception:
+                pass
+
+    def rounded(self, img):
+        """The picture as it's shown: just as high as the screen, whatever its pixels say, with round corners."""
+        if self.wide:
+            texel = round(self.wide * img.shape[0] / img.shape[1], 4)
+            if texel != self.texel:
+                self.texel = texel
+                self.ov.setOverlayTexelAspect(self.handle, texel)
+        return body.round_corners(img, self.body.radius) if self.body else img
 
     def paint(self, now, app, frame):
         """A new picture, when the app's (or our home screen) or the hand over it has changed."""
@@ -279,14 +396,22 @@ class App:
         if not app:
             if self.home.version != self.home_version or hand_version != self.hand_version:
                 self.home_version, self.hand_version = self.home.version, hand_version
-                self.tex.show(self.hand.shown(self.home.image()))
+                img = self.rounded(self.home.hinted(self.hand.shown(self.home.image())))
+                self.pointer.picture(img.shape[1], img.shape[0])
+                self.tex.show(img)
             self.frame_no = -1
-        elif frame and (self.video.frame_no != self.frame_no or hand_version != self.hand_version) \
-                and now - self.uploaded > 0.03:
+        elif frame and (self.video.frame_no != self.frame_no or hand_version != self.hand_version
+                        or self.home.version != self.home_version) and now - self.uploaded > 0.012:
+            if self.video.frame_no != self.frame_no:
+                self.pictures += 1
+                self.gap = max(self.gap, now - self.pictured)
+                self.pictured = now
             self.frame_no, self.hand_version, self.uploaded = self.video.frame_no, hand_version, now
-            self.home_version = -1
+            self.home_version = self.home.version
             try:
-                self.tex.show(self.hand.shown(frame[0], self.sideways))
+                img = self.rounded(self.home.hinted(self.hand.shown(frame[0], self.sideways)))
+                self.pointer.picture(img.shape[1], img.shape[0])
+                self.tex.show(img)
             except Exception as e:
                 log.info('picture %dx%d not shown: %s', frame[1], frame[2], e)
                 self.uploaded = now + 2.0
@@ -307,8 +432,11 @@ class App:
             aim, following = self.beat()
             self.step(aim)
             if t0 - logged > 30:
-                log.info('last 30 s: %s; sensor readings %d, first by %s, longest wait %.0f ms', dict(self.counts),
-                         self.phone.count - readings, dict(self.phone.first), 1e3 * self.phone.gap)
+                log.info('last 30 s: %s; sensor readings %d, first by %s, longest wait %.0f ms; %d app pictures, longest wait %.0f ms',
+                         dict(self.counts), self.phone.count - readings, dict(self.phone.first), 1e3 * self.phone.gap,
+                         self.pictures, 1e3 * self.gap)
+                log.info('smoothed away while held still: %.1f mm, %.2f degrees', *self.steady.report())
+                self.pictures, self.gap = 0, 0.0
                 self.phone.first.clear()
                 self.phone.gap = 0.0
                 self.counts.clear()
@@ -318,12 +446,18 @@ class App:
     def close(self):
         """Put the headset and the phone back as they were."""
         self.buttons.set(False)
+        if self.body:
+            self.body.close()
         self.ov.hideOverlay(self.handle)
         self.ov.destroyOverlay(self.handle)
         self.video.stop = True
         if self.video.proc:
             self.video.proc.kill()
         video.adb('shell', 'pkill -f com.genymobile.scrcpy')
+        if self.phone.lent and not self.phone.tracking:     # last of all: this cuts us off, so the Home button has to be back by now
+            if video.ButtonsOff.restore():
+                video.adb('shell', 'settings put global adb_wifi_enabled 0')
+                log.info("the phone's Wi-Fi debugging: off again")
 
 
 def main():
@@ -346,7 +480,3 @@ def main():
     log.info('started')
     idle = os.environ.get('PHONE_EXIT_IDLE')
     App().run(exit_idle=float(idle) if idle else None)
-
-
-if __name__ == '__main__':
-    sys.exit(main())

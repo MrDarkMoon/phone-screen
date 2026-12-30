@@ -2,14 +2,14 @@
 # Makes a GitHub Release: the phone app, and one file with everything for the headset, which
 # get.sh installs.
 #
-#   ./release.sh 6            builds app version 6 into dist/, and real-phone-vr.tar.gz
-#   ./release.sh 6 --publish  ...and publishes it as GitHub release v6 (asks first)
+#   scripts/release.sh 6            builds app version 6 into dist/, and real-phone-vr.tar.gz
+#   scripts/release.sh 6 --publish  ...and publishes it as GitHub release v6 (asks first)
 #
 # Needs the 'dev' distrobox (Java, adb and the gh CLI logged in) and the Android build tools
 # (android/sdk-setup.sh). The APK is signed with ~/.config/phone-screen/app-key.jks: keep that
 # file safe, because every later release must use the same key to install over the old one.
 set -e
-cd "$(dirname "$0")"
+cd "$(dirname "$0")/.."
 V=$1
 case "$V" in ''|*[!0-9]*) echo "usage: $0 VERSION_NUMBER [--publish]"; exit 1 ;; esac
 export XDG_RUNTIME_DIR=/run/user/$(id -u)     # distrobox needs the real one (a desktop session may set its own)
@@ -22,10 +22,10 @@ APK=dist/PhoneScreen-v$V.apk
 cp android/build/PhoneScreen.apk "$APK"
 # everything the headset needs in one file, for get.sh: our files, adb, scrcpy's server, the app
 [ -x adb/adb ] || android/tools/adb-bundle.sh
-[ -f scrcpy-server-v4.1 ] || ./setup.sh
+[ -f scrcpy-server-v4.1 ] || scripts/setup.sh
 B=$(mktemp -d)
 trap 'rm -rf "$B"' EXIT
-git ls-files | grep -vE '^(android/|docs/|release\.sh|record_demo\.sh|\.gitignore|get\.sh)' | tar -cf - -T - | tar -xf - -C "$B"
+git ls-files | grep -vE '^(android/|docs/|scripts/(release|record_demo)\.sh|\.gitignore|get\.sh|tests/)' | tar -cf - -T - | tar -xf - -C "$B"
 cp -r adb scrcpy-server-v4.1 "$B/"
 cp "$APK" "$B/PhoneScreen.apk"
 echo "$V" > "$B/PhoneScreen.version"
@@ -50,5 +50,5 @@ if [ "$2" = --publish ]; then
         "$PWD/dist/real-phone-vr.tar.gz" "$PWD/dist/real-phone-vr.tar.gz.sha256" \
         --title "Real Phone VR v$V" --notes "$NOTES" --target "$(git rev-parse HEAD)"
 else
-    echo "to publish it:  ./release.sh $V --publish"
+    echo "to publish it:  scripts/release.sh $V --publish"
 fi

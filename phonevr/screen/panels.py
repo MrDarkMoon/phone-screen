@@ -1,5 +1,6 @@
 """The list of all apps, and what the phone says about its open apps and notifications.
 (looks.py draws the open apps and the pull-down.)"""
+import base64
 import io
 import re
 
@@ -40,6 +41,7 @@ class Icons:
         for pkg, _, png in apps:
             self.png.setdefault(pkg, png)
         self.done = {}
+        self.names = {}             # for the letter on an app without an icon
 
     def get(self, pkg, size):
         k = (pkg, size)
@@ -55,7 +57,9 @@ class Icons:
         if i:
             im.paste(i, (x, y), i)
         else:
-            ImageDraw.Draw(im).ellipse((x, y, x + size, y + size), fill=(80, 88, 104))
+            d = ImageDraw.Draw(im)
+            d.ellipse((x, y, x + size, y + size), fill=(80, 88, 104))
+            d.text((x + size / 2, y + size / 2), self.names.get(pkg, '')[:1].upper(), fill=WHITE, font=font(size // 2, 'Medium'), anchor='mm')
 
 
 def letter(label):
@@ -169,6 +173,22 @@ def read_state(out):
     level, wifi = re.search(r'level: (\d+)', out), re.search(r'SSID: "([^"]*)"', out)
     return dict(battery=int(level.group(1)) if level else None, wifi=wifi and wifi.group(1),
                 bluetooth='STATE_CONNECTED' in out, saver='saver 1' in out)
+
+
+def parse_media(out):
+    """What's playing, as applist.jar's Status prints it."""
+    v = dict(line.split('\t', 1) for line in out.splitlines() if '\t' in line)
+    if not v.get('title'):
+        return None
+    m = dict(package=v.get('package', ''), title=v['title'], artist=v.get('artist', ''), playing=v.get('playing') == 'true', art=None)
+    for k in ('duration', 'position', 'actions'):
+        m[k] = int(v.get(k) or 0)
+    if v.get('art'):
+        try:
+            m['art'] = Image.open(io.BytesIO(base64.b64decode(v['art']))).convert('RGB')
+        except (OSError, ValueError):
+            pass
+    return m
 
 
 def read_tasks(out):

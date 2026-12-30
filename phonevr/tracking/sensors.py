@@ -7,7 +7,7 @@ import time
 
 import numpy as np
 
-from solve import log_rot, rodrigues
+from phonevr.tracking.solve import log_rot, rodrigues
 
 # Android's world frame (x east-ish, y north-ish, z up) -> SteamVR's (x right, y up, z back)
 VR_FROM_ANDROID = np.array([[1.0, 0, 0], [0, 0, 1.0], [0, -1.0, 0]])
@@ -54,6 +54,14 @@ class PhoneSensors:
             if tt < t:
                 break
         return best[1]
+
+    def turned(self, span=1.0):
+        """How far the phone has turned in the last second or so (rad)."""
+        h = list(self.history)
+        if not h:
+            return 0.0
+        old = next(R for t, R in h if t >= h[-1][0] - span)
+        return float(np.linalg.norm(log_rot(old.T @ h[-1][1])))
 
     def silent(self, t):
         """How much older than time t the newest reading is (s): the Wi-Fi stutters at times."""

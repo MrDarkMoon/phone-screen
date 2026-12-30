@@ -4,13 +4,14 @@
 set -e
 cd "$(dirname "$0")"
 SDK=$HOME/Android/sdk
+[ -d "$HOME/Android/jdk" ] && PATH=$HOME/Android/jdk/bin:$PATH      # a JDK of our own, without a distrobox
 B=$SDK/build-tools/36.0.0
 J=$SDK/platforms/android-36/android.jar
 KEY=$HOME/.config/phone-screen/app-key.jks     # the same key every build, so updates install over
 rm -rf build && mkdir -p build/classes build/res
 ~/Android/bin/aapt2 compile --dir res -o build/res.zip
 ~/Android/bin/aapt2 link -o build/unsigned.apk --manifest AndroidManifest.xml -I $J build/res.zip \
-    --min-sdk-version 33 --target-sdk-version 36 --version-code ${VERSION:-1} --version-name ${VERSION_NAME:-1.0}
+    --min-sdk-version 33 --target-sdk-version 36 --version-code ${VERSION:-18} --version-name ${VERSION_NAME:-1.${VERSION:-18}}
 javac -Xlint:-options --release 17 -cp $J -d build/classes $(find src -name '*.java')
 $B/d8 --release --min-api 33 --lib $J --output build $(find build/classes -name '*.class')
 (cd build && zip -qj unsigned.apk classes.dex)

@@ -10,7 +10,7 @@ from pathlib import Path
 import cv2
 import numpy as np
 
-import frametop
+from phonevr import frametop
 
 sys.path.insert(0, str(frametop.HOME / 'hands/tools'))
 import calib  # noqa: E402
