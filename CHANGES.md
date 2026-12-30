@@ -31,6 +31,11 @@ Version 18 has what both had. Both were written with [Claude Code](https://claud
 - **All pages of a folder.**
 - **The flashlight**, switched by the phone app.
 
+## New in version 18
+
+- **A cleaner hand:** it's found by its sharp outline, so the finger's mirror image in the glass and the headset's own glow are no longer drawn as part of it. Fingertips near the edge show too.
+- **Less flicker:** the screen stays when the lights are covered for a moment, and fades instead of blinking.
+
 ## Where the two did the same thing differently
 
 - *All apps:* the original's list, with the Advanced Version's sleeping apps added to it.

@@ -1,7 +1,8 @@
 """Overlay pictures through shared DMA-BUFs, like Frametop's keyboard (screens/keyboard.cpp).
 
-Three linear GBM buffers per picture size, each imported into SteamVR once; a new picture
-is copied into the next buffer and the overlay switches to it. SetOverlayRaw makes a new
+Five linear GBM buffers per picture size, each imported into SteamVR once; a new picture
+is copied into the next buffer and the overlay switches to it. (With three, and 60 pictures a second,
+one could be written over while SteamVR was still showing it.) SetOverlayRaw makes a new
 texture on every call: it stopped working after a while here, and big uploads crashed
 vrcompositor once.
 """
@@ -92,6 +93,9 @@ class Buffer:
         return True
 
 
+COUNT = 5
+
+
 class SharedTexture:
     """Shows RGBA numpy pictures on one overlay."""
 
@@ -101,17 +105,17 @@ class SharedTexture:
         self.dev = gbm.gbm_create_device(self.fd)
         if not self.dev:
             raise RuntimeError('gbm_create_device failed')
-        self.sets = {}                  # (w, h) -> [Buffer x3]
+        self.sets = {}                  # (w, h) -> [Buffer x COUNT]
         self.next = 0
 
     def show(self, img):
         h, w = img.shape[:2]
         bufs = self.sets.get((w, h))
         if bufs is None:
-            if len(self.sets) >= 4:     # the phone rotated a few times: keep the imports bounded
+            if len(self.sets) >= 6:     # our own screens, the pull-down, and the apps' both ways round: keep the imports bounded
                 raise RuntimeError('too many picture sizes')
-            bufs = self.sets[(w, h)] = [Buffer(self.dev, w, h) for _ in range(3)]
-        b = bufs[self.next % 3]
+            bufs = self.sets[(w, h)] = [Buffer(self.dev, w, h) for _ in range(COUNT)]
+        b = bufs[self.next % COUNT]
         self.next += 1
         if not b.write(np.ascontiguousarray(img)):
             return False

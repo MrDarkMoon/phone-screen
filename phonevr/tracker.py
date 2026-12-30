@@ -29,7 +29,9 @@ log = logging.getLogger('phone-screen')
 UNSEEN = 15.0       # s: not found for so long, the phone isn't in use in VR: its Home gesture works again
 LEAD = 0.03         # s: how far ahead to draw, if SteamVR doesn't say when the next picture is shown
 TRIM = -0.045       # s: match the phone as seen: the headset's camera picture of it is this much late (measured 2026-12-30)
-HOLD = 0.8          # s: how long the screen stays, where it was, once the lights are gone
+HOLD = 1.2          # s: how long the screen stays, where it was, once the lights are gone
+STILL = 4.0         # s: ...and if the phone isn't being turned
+FADE_OUT, FADE_IN = 0.35, 0.12      # s: it never goes or comes at a stroke: that looks like flicker
 SILENT = 2.0        # s: how long the phone's sensors may be silent while its lights are seen
 COVERED = 5.0       # s: ...and while a hand covers some of them and the phone hasn't moved
 
@@ -118,6 +120,8 @@ class App:
 
         self.seen = 0.0             # when the phone was last found
         self.placed = self.shown = False
+        self.alpha, self.faded = 0.0, 0.0   # how solid the screen is; when that was last changed
+        self.blinks = 0
         self.wide = self.texel = None       # the shape the picture must have (width / height); the one its pixels have now
         self.home_version = self.hand_version = self.frame_no = -1
         self.uploaded = self.pictured = self.gap = 0.0      # gap: the longest wait for a new picture, s
@@ -331,7 +335,7 @@ class App:
             self.hand.clear_hand()
         frame = self.video.frame
         app = self.home.live(now, self.video.frame_no)
-        here = now - self.seen < (COVERED if covered else HOLD) and self.phone.fresh(SILENT)
+        here = now - self.seen < (COVERED if covered else STILL if self.phone.turned() < 0.05 else HOLD) and self.phone.fresh(SILENT)
         if here:
             landscape = bool(app and frame and frame[1] > frame[2])
             R = self.finder.R           # as the lights showed it, if the sensors have gone quiet
@@ -354,15 +358,30 @@ class App:
         self.home.tick(now)
         self.paint(now, app, frame)
         show = here and self.placed and (frame is not None or not app)
-        if show != self.shown:
-            self.shown = show
-            (self.ov.showOverlay if show else self.ov.hideOverlay)(self.handle)
-            log.info('screen %s', 'shown' if show else 'hidden')
+        self.fade(now, show)
         self.draw_body(now, here)
         self.pointer.step(now, self.fusion.position(aim) if show else None)
         if now > self.buttons_next:
             self.buttons_next = now + 2
             self.buttons.set(self.phone.tracking and now - self.seen < UNSEEN and not self.ending)
+
+    def fade(self, now, show):
+        """Bring the screen in, or let it go, over a moment."""
+        dt, self.faded = min(now - self.faded, 0.05), now
+        alpha = min(1.0, self.alpha + dt / FADE_IN) if show else max(0.0, self.alpha - dt / FADE_OUT)
+        if show and 0 < self.alpha < 1 and not self.shown:
+            self.blinks += 1            # it came back before it was gone
+        if alpha != self.alpha:
+            if self.alpha == 0:
+                self.ov.setOverlayAlpha(self.handle, alpha)
+                self.ov.showOverlay(self.handle)
+            self.alpha = alpha
+            self.ov.setOverlayAlpha(self.handle, alpha)
+            if alpha == 0:
+                self.ov.hideOverlay(self.handle)
+        if show != self.shown:
+            self.shown = show
+            log.info('screen %s', 'shown' if show else 'hidden (lights lost for %.1f s)' % (now - self.seen))
 
     def draw_body(self, now, here):
         """The phone's body round the screen; it stays where the phone was put down."""
@@ -436,6 +455,8 @@ class App:
                          dict(self.counts), self.phone.count - readings, dict(self.phone.first), 1e3 * self.phone.gap,
                          self.pictures, 1e3 * self.gap)
                 log.info('smoothed away while held still: %.1f mm, %.2f degrees', *self.steady.report())
+                log.info('hand: %s; blinks saved: %d', self.hand.report(), self.blinks)
+                self.blinks = 0
                 self.pictures, self.gap = 0, 0.0
                 self.phone.first.clear()
                 self.phone.gap = 0.0
