@@ -120,6 +120,7 @@ class App:
 
         self.seen = 0.0             # when the phone was last found
         self.placed = self.shown = False
+        self.let_go = -1.0                  # what self.seen was when the screen was let go
         self.alpha, self.faded = 0.0, 0.0   # how solid the screen is; when that was last changed
         self.blinks = 0
         self.wide = self.texel = None       # the shape the picture must have (width / height); the one its pixels have now
@@ -335,7 +336,14 @@ class App:
             self.hand.clear_hand()
         frame = self.video.frame
         app = self.home.live(now, self.video.frame_no)
-        here = now - self.seen < (COVERED if covered else STILL if self.phone.turned() < 0.05 else HOLD) and self.phone.fresh(SILENT)
+        lost = now - self.seen
+        here = lost < (COVERED if covered else STILL if self.phone.turned() < 0.05 else HOLD) and self.phone.fresh(SILENT)
+        if lost > HOLD:
+            # once let go it stays away until the lights are found: a hand over them that comes and goes
+            # isn't a reason to show it again
+            here = here and self.let_go != self.seen
+            if not here:
+                self.let_go = self.seen
         if here:
             landscape = bool(app and frame and frame[1] > frame[2])
             R = self.finder.R           # as the lights showed it, if the sensors have gone quiet
