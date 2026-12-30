@@ -1,6 +1,6 @@
 """Phone Screen: your Android phone's screen in VR, on top of the real phone.
 
-The real phone's screen is black but for a steady light in each corner. The headset's
+The real phone's screen is black but for six steady lights. The headset's
 cameras find those (light.py), and with the phone's motion sensors (sensors.py) they say
 where it is and how it's turned. Your hand over the phone is cut out of the same camera
 pictures (hand.py). The phone's picture comes over Wi-Fi from scrcpy's server (video.py)
@@ -14,6 +14,7 @@ import threading
 import time
 from pathlib import Path
 
+import cv2
 import numpy as np
 import openvr
 
@@ -35,6 +36,7 @@ log = logging.getLogger('phone-screen')
 
 LEAD = 0.03         # s: how far ahead to draw
 HOLD = 0.8          # s: how long the screen stays, where it was, once the lights are gone
+SILENT = 2.0        # s: how long the phone's sensors may be silent while its lights are seen
 COVERED = 5.0       # s: ...and while a hand covers some of them and the phone hasn't moved
 
 
@@ -131,7 +133,7 @@ class App:
     def sight_loop(self):
         while True:
             try:
-                if not self.phone.tracking or not self.phone.fresh():
+                if not self.phone.tracking or not self.phone.fresh(SILENT):
                     time.sleep(0.02)
                     continue
                 if self.start != self.phone.starts:     # a new start: the sensors' heading may be another
@@ -143,7 +145,7 @@ class App:
                 if not self.switch.started and time.monotonic() - self.lights_sent > 2:
                     self.lights_sent = time.monotonic()
                     self.phone.send(self.switch.line())
-                obs = light.look(self.cams)
+                obs = light.look(self.cams, self.window)
                 if obs:
                     self.sight(obs)
                 else:
@@ -151,6 +153,10 @@ class App:
             except Exception:
                 log.exception('camera search failed')
                 time.sleep(1)
+
+    def window(self, cam, t):
+        H = self.heads.at(t)
+        return None if H is None else self.finder.window(cam, H, t)
 
     def sight(self, obs):
         """One moment's camera pictures: where the phone is, and the hand over it."""
@@ -160,8 +166,11 @@ class App:
             self.counts['no head pose'] += 1
             return
         f = self.finder
-        S = self.phone.R_at(float(np.mean(times)))
-        found = f.find(obs, heads, times, S)
+        t = float(np.mean(times))
+        S, silent = self.phone.R_at(t), self.phone.silent(t)
+        found = f.find(obs, heads, times, S, silent)
+        if silent > 0.05:
+            self.counts['sensors silent'] += 1
         now = time.monotonic()
         if found:
             t, centre, cov, cams, dots = found
@@ -170,24 +179,31 @@ class App:
                 return
             if not self.switch.started:
                 self.switch.found()
-                f.dark = None
+                f.dark = self.switch.off
                 self.phone.send(self.switch.line())
                 log.info('phone found')
             self.sights.append((t, centre, cov))
-            if self.rec:        # F: a sighting (time, cameras, centre, covariance); Y: the heading, the sensors' turn
+            if self.rec:        # A: how far the sensors' tilt was put right (degrees), and how silent they were
+                self.rec.write('A,%.4f,%.2f,%.3f,%d\n' % (t, f.lean, silent, dots))
+                # F: a sighting (time, cameras, centre, covariance); Y: the heading, the sensors' turn
                 self.rec.write('F,%.5f,light%d,%.5f,%.5f,%.5f,%s\n' % (t, cams, *centre, ','.join('%.4g' % v for v in cov.ravel())))
                 self.rec.write('Y,%.5f,%.5f,%d,%s\n' % (t, f.yaw, cams, ','.join('%.5f' % v for v in S.ravel())))
         else:
             self.counts[f.why] += 1
+            if self.rec:        # N: nothing found (time, how far off the worst light was, sensor silence, why)
+                self.rec.write('N,%.4f,%.1f,%.3f,%s\n' % (t, f.off, silent, f.why))
             if not self.switch.started or times[0] - f.held > 0.05:
                 return
             centre = f.last[1]          # some lights are covered, but the phone lies still under the hand
         if len(obs) == 2:
-            self.hand.look([(o['image'], o['cam'], H) for o, H in zip(obs, heads)], yaw_matrix(f.yaw) @ S, centre)
+            self.hand.look([(o['image'], o['cam'], H) for o, H in zip(obs, heads)], yaw_matrix(f.yaw) @ f.tilt @ S, centre)
             if self.switch.update(now, self.hand.over, self.hand.lit, list(self.fingers.values()), now - self.seen):
                 f.dark = self.switch.off
                 self.phone.send(self.switch.line())
-                self.counts['light switched'] += 1
+                dark = len(self.switch.off - self.switch.UNUSED)
+                self.counts['switched to %d dark' % dark] += 1
+                if self.rec:    # L: the lights that are dark now, and each one's distance to the hand (mm)
+                    self.rec.write('L,%.4f,%s,%s\n' % (now, '+'.join(map(str, sorted(self.switch.off))), ','.join('%.0f' % v for v in self.hand.over)))
 
     # ---- the screen in VR
 
@@ -212,10 +228,13 @@ class App:
             self.hand.clear_hand()
         frame = self.video.frame
         app = self.home.mode == 'app'
-        here = now - self.seen < (COVERED if covered else HOLD) and self.phone.fresh()
+        here = now - self.seen < (COVERED if covered else HOLD) and self.phone.fresh(SILENT)
         if here:
             landscape = bool(app and frame and frame[1] > frame[2])
-            R, self.sideways = self.picture_axes(yaw_matrix(self.finder.yaw) @ self.phone.R_ahead(now + LEAD), landscape)
+            R = self.finder.R           # as the lights showed it, if the sensors have gone quiet
+            if R is None or self.phone.silent(now) < 0.12:
+                R = yaw_matrix(self.finder.yaw) @ self.phone.R_ahead(now + LEAD)
+            R, self.sideways = self.picture_axes(R, landscape)
             M = np.eye(4)
             M[:3, :3] = R
             M[:3, 3] = self.fusion.position(now + LEAD) + R[:, 2] * 0.002
@@ -263,7 +282,7 @@ class App:
             if self.phone.tracking:
                 active = t0
             elif exit_idle and t0 - active > exit_idle:
-                log.info('the phone stopped tracking: closing')
+                log.info('the phone stopped tracking: closing; since the last count: %s', dict(self.counts))
                 self.close()
                 return
             self.step()
@@ -289,6 +308,13 @@ def main():
     logging.basicConfig(level=logging.INFO, format='%(asctime)s %(message)s',
                         handlers=[logging.StreamHandler(),
                                   logging.FileHandler(LOG_DIR / 'phone-screen.log')])
+    # SteamOS keeps background services on cores 0-4, the slow ones among them; the pictures come
+    # 30 times a second and need the cores that apps get
+    try:
+        os.sched_setaffinity(0, {3, 4, 5, 6, 7})
+    except (OSError, ValueError) as e:
+        log.info('staying on cores %s: %s', sorted(os.sched_getaffinity(0)), e)
+    cv2.setNumThreads(2)
     # Frametop's desktop session hides SteamVR's path registry behind its own config dir.
     os.environ['XDG_CONFIG_HOME'] = str(HOME / '.config')
     openvr.init(openvr.VRApplication_Background)

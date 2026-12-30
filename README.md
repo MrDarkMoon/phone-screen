@@ -4,13 +4,13 @@ Use your real Android phone inside VR on the **Steam Frame**. The headset tracks
 
 ![Phone Screen demo: the phone's screen drawn in VR on top of the real phone, seen through the headset's passthrough](docs/demo.gif)
 
-*What you see in the headset. (This was recorded with an older version, which showed a marker pattern on the phone. Now the phone is black with a small light in each corner.)*
+*What you see in the headset. (This was recorded with an older version, which showed a marker pattern on the phone. Now the phone is black with six small lights.)*
 
 Phone Screen is an independent hobby project. It is not made by, or affiliated with, Valve or Google. It is experimental and works, but it isn't finished. Ideas and pull requests are very welcome. That's why it's here.
 
 ## How it works
 
-The phone app makes the real screen black, with a small steady **light in each corner**. Your apps run on a hidden **virtual display** (through [scrcpy](https://github.com/Genymobile/scrcpy)'s server), and that hidden screen is what you see in VR. Touches on the real screen go to it.
+The phone app makes the real screen black, with six small steady **lights**: one in each corner and one on each side. Your apps run on a hidden **virtual display** (through [scrcpy](https://github.com/Genymobile/scrcpy)'s server), and that hidden screen is what you see in VR. Touches on the real screen go to it.
 
 | Source | What it gives |
 |---|---|
@@ -18,8 +18,10 @@ The phone app makes the real screen black, with a small steady **light in each c
 | Phone motion sensors (game rotation vector, about 200 Hz) | How the phone is tilted and turned between camera pictures. |
 | The same camera pictures | Your hand over the phone, cut out and drawn on the VR screen (in grey). |
 
-- **A light under your finger goes dark**, so its glow doesn't hide the finger, and comes back when the finger leaves. One at a time: the other three carry the tracking.
-- **At the start only three lights shine.** Three corners fit only one way round, so the phone's heading is found from nothing. Then the fourth comes on.
+- **A light under your finger goes dark**, so its glow doesn't hide the finger, and comes back when the finger leaves. Two at most: the others carry the tracking.
+- **At the start only three lights shine.** Three corners fit only one way round, so the phone's heading is found from nothing. Then the others come on.
+- **The side lights are at different heights**, so that no four lights look like another four.
+- **When the phone's sensors go quiet** (Wi-Fi stutters), the lights give its whole turn until the readings are back.
 - **The phone's Home and Recents buttons are off while tracking**, so a swipe on the black screen can't throw you out. They come back when tracking stops. If they ever don't: `adb shell cmd statusbar send-disable-flag none`, or restart the phone.
 
 The phone and the headset match clocks over a ping/pong exchange, so every reading is placed at its true moment. The headset pose is sampled at 200 Hz and interpolated to each camera picture's time.
@@ -43,7 +45,7 @@ On the Steam Frame, in this folder:
    distrobox enter dev -- android/build.sh    # builds android/build/PhoneScreen.apk
    ```
    A self-built app is signed with your own key, so it can't install over a release one (uninstall that first).
-3. **Wireless debugging:** on the phone, turn on Developer options, then Wireless debugging. Pair once from the Frame: `distrobox enter dev -- adb pair IP:PORT` (the phone shows both and a code). Check with `distrobox enter dev -- adb devices`. With more than one device connected, set `PHONE_SERIAL`.
+3. **Wireless debugging:** on the phone, turn on Developer options, then Wireless debugging. Pair once from the Frame: `distrobox enter dev -- adb pair IP:PORT` (the phone shows both and a code). Check with `distrobox enter dev -- adb devices`. If two different phones are connected, set `PHONE_SERIAL`.
 4. **Install the app:** `distrobox enter dev -- adb install PhoneScreen.apk`, or copy the APK to the phone and open it there.
 5. **Background service:** `./install.sh`. It starts tracking whenever the phone app does.
 
@@ -56,7 +58,7 @@ You don't need to change any code for a different phone. When you press Start tr
 
 The Frame saves these in `~/.config/phone-screen/phone.json` and writes them to the log (`~/.local/state/phone-screen/phone-screen.log`, a line starting `phone app tracking:`). Check that line: the millimetres should match your phone's real screen. If the phone reports a nonsense density, the Pixel's size is used and the log says so.
 
-The lights are 54 mm apart across and 136 mm apart up and down, which suits a big phone. On a smaller screen some would fall off the edge: change `DOTS_MM` in `light.py` and `START` in `MainActivity.java` together.
+The corner lights are 54 mm apart across and 136 mm apart up and down, which suits a big phone. On a smaller screen some would fall off the edge: change `DOTS_MM` in `light.py` and `START` in `MainActivity.java` together.
 
 ## Use
 
@@ -104,7 +106,7 @@ The patch asks V4L2 (`VIDIOC_QUERYBUF`) which buffer each index holds, for every
 ## Known problems and ideas
 
 - The hand is grey: the headset's tracking cameras don't see colour.
-- If a hand covers two lights and the phone moves, the screen hides until three can be seen again.
+- If a hand covers so many lights that fewer than three are left and the phone moves, the screen hides. Once it's lost, it takes four to find it again.
 - The VR home screen is a static copy of the real one (`homecap.py`), because Android only runs the real launcher on the main display.
 
 ## Credits

@@ -12,6 +12,8 @@ from solve import log_rot, rodrigues
 # Android's world frame (x east-ish, y north-ish, z up) -> SteamVR's (x right, y up, z back)
 VR_FROM_ANDROID = np.array([[1.0, 0, 0], [0, 0, 1.0], [0, -1.0, 0]])
 
+SLOW_TURN = 0.15        # rad/s: slower turning than this is mostly not carried forward
+
 
 def quat_to_matrix(x, y, z, w):
     return np.array([
@@ -53,11 +55,20 @@ class PhoneSensors:
                 break
         return best[1]
 
+    def silent(self, t):
+        """How much older than time t the newest reading is (s): the Wi-Fi stutters at times."""
+        return t - self.history[-1][0]
+
     def R_ahead(self, t):
-        """The turn carried forward to time t at the rate it's turning now."""
-        h = list(self.history)[-12:]
-        (t0, R0), (t1, R1) = h[0], h[-1]
-        if t1 - t0 < 0.01:
+        """The turn carried forward to time t at the rate it's turning now (a straight line
+        through the last 0.1 s; hardly at all if it's nearly still, so it doesn't shake)."""
+        h = list(self.history)[-20:]
+        t1, R1 = h[-1]
+        if t1 - h[0][0] < 0.01:
             return R1
-        w = log_rot(R0.T @ R1) / (t1 - t0)              # turning rate, in the phone's own axes
-        return R1 @ rodrigues(w * max(0.0, min(t - t1, 0.2)))
+        T = np.array([tt for tt, _ in h]) - t1
+        V = np.array([log_rot(R1.T @ R) for _, R in h])         # in the phone's own axes
+        T0 = T - T.mean()
+        w = T0 @ V / (T0 @ T0)                                  # turning rate, rad/s
+        w *= w @ w / (w @ w + SLOW_TURN ** 2)
+        return R1 @ rodrigues(w * max(0.0, min(t - t1, 0.12)))

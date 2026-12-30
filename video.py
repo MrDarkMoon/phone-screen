@@ -17,7 +17,8 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 SERVER = os.path.join(HERE, 'scrcpy-server-v4.1')
 SERVER_VERSION = '4.1'
 # The phone's adb serial; unset, adb uses the one device it's connected to
-PHONE = os.environ.get('PHONE_SERIAL', '')
+PHONE = os.environ.get('PHONE_SERIAL', '')      # which phone; found by itself if adb lists it twice
+CHOSEN = bool(PHONE)
 PORT = 27183
 
 
@@ -27,9 +28,35 @@ def adb_cmd(*args):
 
 
 def adb(*args, **kw):
+    global PHONE
     env = dict(os.environ, XDG_RUNTIME_DIR='/run/user/%d' % os.getuid())
-    return subprocess.run(adb_cmd(*args),
-                          env=env, capture_output=True, text=True, **kw)
+    for go in range(2):
+        r = subprocess.run(adb_cmd(*args), env=env, capture_output=True, text=True, **kw)
+        lost = PHONE and not CHOSEN and r.returncode and ('not found' in r.stderr or 'offline' in r.stderr)
+        if go or not (lost or 'more than one device' in r.stderr):
+            break
+        PHONE = pick_phone()
+    return r
+
+
+def pick_phone():
+    """Which of adb's devices to use. After the phone's Wi-Fi debugging reconnects, the same
+    phone can be listed twice: then the first that answers. Two different phones: '' (set
+    PHONE_SERIAL)."""
+    env = dict(os.environ, XDG_RUNTIME_DIR='/run/user/%d' % os.getuid())
+    base = ['distrobox', 'enter', 'dev', '--', 'adb']
+    out = subprocess.run(base + ['devices'], env=env, capture_output=True, text=True).stdout
+    names = [line.split('\t')[0] for line in out.splitlines() if line.endswith('\tdevice')]
+    answers = {}
+    for n in sorted(names, key=lambda n: (' ' in n, n)):
+        try:
+            r = subprocess.run(base + ['-s', n, 'shell', 'getprop', 'ro.serialno'], env=env, capture_output=True,
+                               text=True, timeout=5)
+        except subprocess.TimeoutExpired:
+            continue
+        if r.returncode == 0 and r.stdout.strip():
+            answers.setdefault(r.stdout.strip(), n)
+    return next(iter(answers.values())) if len(answers) == 1 else ''
 
 
 def adb_bytes(*args):
