@@ -27,6 +27,7 @@ BODIES = {
 }
 RIM, THICK, ROUND = 2.2, 8.2, 9.0       # any other phone
 METAL = (92, 94, 98)
+LAP = 0.4           # mm: how far the front's frame reaches under the screen's edge
 FAR = 1.2           # m: further away than this, it gets a sign
 FORGET = 120.0      # s: a phone that was picked up unseen: how long the sign stays where it was last
 
@@ -102,7 +103,16 @@ class Piece:
 def pieces(phone):
     """The body, for a phone whose screen is centred at 0, looking along +z."""
     w, h, t, r, cameras = size_of(phone)
-    out = [Piece('front', plate(w, h, r, 5, (5, 5, 7), METAL), w, h, (0, 0, -0.2), (1, 0, 0), (0, 1, 0)),     # a hair behind the screen, or it shines through
+    # The front is only a frame, with a hole where the screen is: a whole plate just behind the screen
+    # came through it whenever the phone moved, and that was seen as black flicker.
+    front, s = plate(w, h, r, 5, (5, 5, 7), METAL), 5
+    H, W = front.shape[:2]
+    sw, sh = (v - 2 * LAP for v in phone.screen_mm)
+    a, b = round(sw * s), round(sh * s)
+    x, y = (W - a) // 2, (H - b) // 2
+    hole = rounded(a, b, max(0.0, r - (w - sw) / 2) * s)
+    front[y:y + b, x:x + a, 3] = front[y:y + b, x:x + a, 3] * (1 - hole)
+    out = [Piece('front', front, w, h, (0, 0, -0.2), (1, 0, 0), (0, 1, 0)),
            Piece('back', back(w, h, r, 5, cameras), w, h, (0, 0, -t), (-1, 0, 0), (0, 1, 0))]
     # round the outline: (point, angle it faces, length); its strip's right is along the outline
     a, b = w / 2, h / 2
@@ -204,6 +214,7 @@ class Body:
         self.ov, self.log, self.lying = ov, log, Lying()
         self.made, self.pieces, self.keep = None, [], {}
         self.on = set()
+        self.out = False            # is the body to be seen?
         self.said = None
         self.sign = self._overlay('sign', 6)
         self.build(phone)
@@ -246,6 +257,7 @@ class Body:
             body = mark = False
         elif phone.as_dict() != self.made:
             self.build(phone)
+        self.out = body
         for p in self.pieces:
             P = M @ p.M if body else None
             on = body and turned_to(P, eye)

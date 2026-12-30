@@ -1,5 +1,5 @@
 """What comes down from the top of the phone in VR: the notifications (from the left corner) and
-the switches (from the right one). Android's own can't be shown: they only exist on the phone's
+the switches (from the right one), with the notifications under them. Android's own can't be shown: they only exist on the phone's
 main display, where the lights are. For a Pixel the notifications are drawn like its own (looks.py),
 with what's playing above them."""
 import functools
@@ -20,8 +20,9 @@ TILES = (('bluetooth', 'Bluetooth', 'Bluetooth'), ('data', 'Mobile Daten', 'Mobi
          ('dnd', 'Nicht stören', 'Do not disturb'), ('dark', 'Dunkelmodus', 'Dark mode'),
          ('location', 'Standort', 'Location'), ('nfc', 'NFC', 'NFC'),
          ('torch', 'Taschenlampe', 'Flashlight'), ('saver', 'Energiesparen', 'Battery Saver'))
-SLIDER = 36, 790, W - 36, 870
-KEYS = [(36 + k * 182, 960, 36 + k * 182 + 170, 1060) for k in range(3)]
+SLIDER = 36, 606, W - 36, 662
+KEYS = [(36 + k * 182, 686, 36 + k * 182 + 170, 762) for k in range(3)]
+BELOW = 850                 # where the notifications start under the switches
 STOP = 0.03                 # a touch that moves less is a tap
 
 
@@ -78,6 +79,7 @@ class Shade:
         self.data = data or notices.Notices(self._news, log, link=link, pixel=panels if looks.ready() else None)
         self.panel = None
         self.tall, self.boxes = None, []
+        self.strip = None           # the notifications' cards, drawn, and what they were drawn from
         self.last = None            # the notifications as they were
         self.scrolled = self.speed = 0.0
         self.t = None
@@ -151,10 +153,10 @@ class Shade:
         d.text((W - 36, 56), right, DIM, font(24), anchor='ra')
         return img, d
 
-    def _empty(self, d):
+    def _empty(self, d, y=420):
         g = self.german()
         text = (('Das Handy antwortet nicht' if g else "The phone doesn't answer") if self.data.failed else '...')
-        d.text((W // 2, 420), text, DIM, font(26), anchor='mm')
+        d.text((W // 2, y), text, DIM, font(26), anchor='mm')
 
     def _waiting(self):
         img, d = self._start('Mitteilungen' if self.german() else 'Notifications')
@@ -171,9 +173,24 @@ class Shade:
             if len(tall) < H:                   # a rounding's worth
                 tall = np.vstack([tall, np.repeat(tall[-1:], H - len(tall), 0)])
             return tall, spots
+        cards, spots = self._cards()
+        img, _ = self._start('Mitteilungen' if self.german() else 'Notifications', TOP + cards.height + 46)
+        img.paste(cards, (0, TOP))
+        return img, [((x0, y0 + TOP, x1, y1 + TOP), what) for (x0, y0, x1, y1), what in spots]
+
+    def _cards(self):
+        """(the notifications as cards one under the other, what's where on it). Kept until they change:
+        the volume slider draws the whole panel anew at every step."""
+        found = self.data.list
+        key = found, self.data.failed, self.german(), int(time.time() // 60), len(self.names())
+        if self.strip is None or self.strip[0] != key:
+            self.strip = key, self._draw_cards(found)
+        return self.strip[1]
+
+    def _draw_cards(self, found):
         icons, names = self.icons(), self.names()
-        g, found, now = self.german(), self.data.list, time.time()
-        cards, y = [], TOP
+        g, now = self.german(), time.time()
+        cards, y = [], 0
         for n in found or []:
             name = names.get(n['package']) or n['package'].split('.')[-1].capitalize()
             title = lines(n['title'] or name, font(26, True), W - 190, 1)
@@ -181,11 +198,12 @@ class Shade:
             high = 66 + 34 * len(title) + 32 * len(text)
             cards.append((n, name, title, text, (24, y, W - 24, y + high)))
             y += high + 14
-        img, d = self._start('Mitteilungen' if g else 'Notifications', y + 60)
+        img = Image.new('RGB', (W, max(y, 160)), BACK)
+        d = ImageDraw.Draw(img)
         if found is None or self.data.failed and not found:
-            self._empty(d)
+            self._empty(d, 80)
         elif not found:
-            d.text((W // 2, 420), 'Keine Mitteilungen' if g else 'No notifications', DIM, font(26), anchor='mm')
+            d.text((W // 2, 80), 'Keine Mitteilungen' if g else 'No notifications', DIM, font(26), anchor='mm')
         for n, name, title, text, box in cards:
             d.rounded_rectangle(box, 26, CARD)
             x0, y0 = box[0], box[1]
@@ -208,7 +226,8 @@ class Shade:
 
     def _controls(self):
         g, s = self.german(), self.data.state
-        img, d = self._start('Kontrollzentrum' if g else 'Controls')
+        cards, spots = self._cards()
+        img, d = self._start('Kontrollzentrum' if g else 'Controls', BELOW + cards.height + 60)
         if s is None:
             self._empty(d)
             return img, []
@@ -217,24 +236,23 @@ class Shade:
             on = self.data.torch if key == 'torch' else s[key]
             if on is None:                  # no light, or not our phone app
                 continue
-            x, y = 36 + (k % 2) * 274, TOP + 10 + (k // 2) * 142
-            box = x, y, x + 260, y + 128
-            d.rounded_rectangle(box, 36, ON if on else CARD)
-            d.text((x + 26, y + 28), de if g else en, WHITE, font(28, True))
-            d.text((x + 26, y + 72), ('An' if g else 'On') if on else ('Aus' if g else 'Off'),
-                   (222, 230, 250) if on else DIM, font(23))
+            x, y = 36 + (k % 2) * 274, TOP + (k // 2) * 102
+            box = x, y, x + 260, y + 92
+            d.rounded_rectangle(box, 30, ON if on else CARD)
+            d.text((x + 24, y + 12), de if g else en, WHITE, font(26, True))
+            d.text((x + 24, y + 49), ('An' if g else 'On') if on else ('Aus' if g else 'Off'),
+                   (222, 230, 250) if on else DIM, font(21))
             boxes.append((box, ('switch', key)))
         if s['volume']:
             n, low, high = s['volume']
             x0, y0, x1, y1 = SLIDER
-            d.text((x0, y0 - 52), 'Medienlautstärke' if g else 'Media volume', DIM, font(24))
-            d.text((x1, y0 - 52), '%d %%' % round(100 * (n - low) / max(1, high - low)), DIM, font(24), anchor='ra')
-            d.rounded_rectangle(SLIDER, 40, CARD)
+            d.text((x0, y0 - 42), 'Medienlautstärke' if g else 'Media volume', DIM, font(24))
+            d.text((x1, y0 - 42), '%d %%' % round(100 * (n - low) / max(1, high - low)), DIM, font(24), anchor='ra')
+            d.rounded_rectangle(SLIDER, 28, CARD)
             if n > low:
-                d.rounded_rectangle((x0, y0, x0 + max(80, int((x1 - x0) * (n - low) / (high - low))), y1), 40, ON)
-        d.text((36, KEYS[0][1] - 52), 'Wiedergabe' if g else 'Playback', DIM, font(24))
+                d.rounded_rectangle((x0, y0, x0 + max(56, int((x1 - x0) * (n - low) / (high - low))), y1), 28, ON)
         for k, (box, key) in enumerate(zip(KEYS, notices.MEDIA)):
-            d.rounded_rectangle(box, 36, CARD)
+            d.rounded_rectangle(box, 30, CARD)
             cx, cy = (box[0] + box[2]) // 2, (box[1] + box[3]) // 2
             if k == 1:
                 d.polygon([(cx - 30, cy - 20), (cx - 30, cy + 20), (cx, cy)], WHITE)
@@ -246,8 +264,10 @@ class Shade:
                     d.polygon([(x - 12 * way, cy - 20), (x - 12 * way, cy + 20), (x + 12 * way, cy)], WHITE)
                 d.rectangle(sorted((cx + 22 * way, cx + 27 * way))[:1] + [cy - 20] + sorted((cx + 22 * way, cx + 27 * way))[1:] + [cy + 20], WHITE)
             boxes.append((box, ('media', key)))
-        d.text((W // 2, 1150), 'WLAN bleibt an: Darüber läuft VR' if g else 'Wi-Fi stays on: VR runs over it', DIM, font(22), anchor='mm')
-        return img, boxes
+        d.text((36, BELOW - 56), 'Mitteilungen' if g else 'Notifications', WHITE, font(28, True))
+        img.paste(cards, (0, BELOW))
+        d.text((W // 2, img.height - 30), 'WLAN bleibt an: Darüber läuft VR' if g else 'Wi-Fi stays on: VR runs over it', DIM, font(22), anchor='mm')
+        return img, boxes + [((x0, y0 + BELOW, x1, y1 + BELOW), what) for (x0, y0, x1, y1), what in spots]
 
     # ---- touches
 
@@ -271,7 +291,7 @@ class Shade:
         now = time.monotonic()
         if action == 'down' and self.t is None:
             self.speed = 0.0
-            on = self.panel == 'controls' and SLIDER[1] - 15 <= y * H <= SLIDER[3] + 15 and self.data.state
+            on = self.panel == 'controls' and SLIDER[1] - 15 <= y * H + self.scrolled <= SLIDER[3] + 15 and self.data.state
             end = self.tall is None or self.scrolled >= self.tall.shape[0] - H - 2
             self.t = dict(pid=pid, x=x, y=y, last=y, at=now, moving=False, slider=bool(on), end=end)
         t = self.t
@@ -282,7 +302,7 @@ class Shade:
             self._slide(x)
         elif t['moving'] or max(abs(dx), abs(dy)) > STOP:
             t['moving'] = True
-            if self.panel == 'notices' and abs(dy) > abs(dx):
+            if abs(dy) > abs(dx):
                 step, dt = (t['last'] - y) * H, max(now - t['at'], 1e-3)
                 if step:
                     self.scroll(step)
@@ -309,10 +329,9 @@ class Shade:
     def _tap(self, x, y):
         if self.tall is None and self.panel == 'controls':
             self.image()                    # what's there to tap may have changed since it was drawn
-        if self.panel == 'notices':
-            if y < TOP and not self._pixel():
-                return
-            y += self.scrolled
+        if y < TOP and not self._pixel():
+            return
+        y += self.scrolled
         for (x0, y0, x1, y1), what in reversed(list(self.boxes)):      # the last drawn is on top
             if x0 <= x <= x1 and y0 <= y <= y1:
                 if what[0] in ('open', 'settings'):

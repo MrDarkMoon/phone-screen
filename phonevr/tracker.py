@@ -80,6 +80,7 @@ class App:
         self.sys = openvr.VRSystem()
         self.handle = self.ov.createOverlay('phonescreen.screen', 'Phone screen')
         self.ov.setOverlaySortOrder(self.handle, 5)
+        self.ov.setOverlayFlag(self.handle, openvr.VROverlayFlags_NoBackside, True)
         self.tex = sharedtex.SharedTexture(self.ov, self.handle)
         self.body = self.pose = None        # pose: where the phone's screen is, or was last (4x4, portrait)
         if os.environ.get('PHONE_BODY') != '0':
@@ -120,6 +121,7 @@ class App:
 
         self.seen = 0.0             # when the phone was last found
         self.placed = self.shown = False
+        self.visible = False                # is its overlay shown (maybe black)?
         self.let_go = -1.0                  # what self.seen was when the screen was let go
         self.alpha, self.faded = 0.0, 0.0   # how solid the screen is; when that was last changed
         self.blinks = 0
@@ -363,30 +365,33 @@ class App:
             self.placed = True
             if self.rec:            # D: what's drawn (when it's seen, less LEAD; centre, screen axes)
                 self.rec.write('D,%.4f,%.5f,%.5f,%.5f,%s\n' % (aim - LEAD, *M[:3, 3], ','.join('%.5f' % v for v in R.T.ravel())))
+        self.draw_body(now, here)       # right after the screen, so that SteamVR gets both places at once
         self.home.tick(now)
         self.paint(now, app, frame)
         show = here and self.placed and (frame is not None or not app)
         self.fade(now, show)
-        self.draw_body(now, here)
         self.pointer.step(now, self.fusion.position(aim) if show else None)
         if now > self.buttons_next:
             self.buttons_next = now + 2
             self.buttons.set(self.phone.tracking and now - self.seen < UNSEEN and not self.ending)
 
     def fade(self, now, show):
-        """Bring the screen in, or let it go, over a moment."""
+        """Bring the screen in, or let it go, over a moment. With a phone body round it, it goes black
+        and stays as the body's front, which has a hole there; without one it becomes see-through."""
         dt, self.faded = min(now - self.faded, 0.05), now
         alpha = min(1.0, self.alpha + dt / FADE_IN) if show else max(0.0, self.alpha - dt / FADE_OUT)
         if show and 0 < self.alpha < 1 and not self.shown:
             self.blinks += 1            # it came back before it was gone
         if alpha != self.alpha:
-            if self.alpha == 0:
-                self.ov.setOverlayAlpha(self.handle, alpha)
-                self.ov.showOverlay(self.handle)
             self.alpha = alpha
-            self.ov.setOverlayAlpha(self.handle, alpha)
-            if alpha == 0:
-                self.ov.hideOverlay(self.handle)
+            if self.body:
+                self.ov.setOverlayColor(self.handle, alpha, alpha, alpha)
+            else:
+                self.ov.setOverlayAlpha(self.handle, alpha)
+        visible = alpha > 0 or bool(self.body and self.body.out)
+        if visible != self.visible:
+            self.visible = visible
+            (self.ov.showOverlay if visible else self.ov.hideOverlay)(self.handle)
         if show != self.shown:
             self.shown = show
             log.info('screen %s', 'shown' if show else 'hidden (lights lost for %.1f s)' % (now - self.seen))
@@ -403,6 +408,8 @@ class App:
         except Exception:               # the screen matters more
             log.exception('phone body switched off')
             broken, self.body = self.body, None
+            self.ov.setOverlayColor(self.handle, 1, 1, 1)
+            self.ov.setOverlayAlpha(self.handle, self.alpha)
             try:
                 broken.close()
             except Exception:

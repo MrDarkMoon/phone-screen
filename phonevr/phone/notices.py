@@ -165,7 +165,7 @@ class Notices:
                 self.log('controls: %s' % type(e).__name__)
 
     def look(self):
-        """The switches always (battery and language are on both panels), the list if it's wanted."""
+        """The switches and the notifications: they're on both panels."""
         if self.pixel and self.wanted == 'notices':
             return self.look_pixel()
         before = self.list, self.state, self.failed
@@ -173,10 +173,16 @@ class Notices:
         s = state(s) if s else None
         if not self.jobs.empty():
             return                                  # switched meanwhile: that answer is old
-        found = self.shell.run(LIST) if self.wanted == 'notices' else ''
-        self.failed = s is None or found is None
+        self.failed = s is None
         self.state = s or self.state
-        if self.wanted == 'notices' and found is not None:
+        if self.wanted == 'controls' and not self.told:
+            self.told = True
+            self.changed()                          # the switches at once; the list takes the phone longer
+        found = self.shell.run(LIST)
+        if not self.jobs.empty():
+            return
+        self.failed = s is None or found is None
+        if found is not None:
             self.list = parse(found)
         if (self.list, self.state, self.failed) != before or not self.told:
             self.told = True
