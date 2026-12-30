@@ -4,10 +4,11 @@ moment the screen is drawn for. The phone's accelerometer was tried here and mad
 """
 import numpy as np
 
-ACCEL_NOISE = 4.0           # m/s^2: how suddenly a hand moves the phone
-SLOW = 0.03                 # m/s: below this it's held still, not carried forward (steadier in the hand)
+ACCEL_NOISE = 8.0           # m/s^2: how suddenly a hand moves the phone
+SLOW = 0.02                 # m/s: below this it's held still, not carried forward (steadier in the hand)
 VEL_DAMP = 0.5              # 1/s: velocity fades
-MAX_AHEAD = 0.09            # s: never carry the estimate further than this past the last sighting
+MAX_AHEAD = 0.11            # s: never carry the estimate further than this past the last sighting
+MAX_BACK = 0.08             # s: nor further back than this before it
 
 
 class PositionFusion:
@@ -48,4 +49,4 @@ class PositionFusion:
         if self.x is None:
             return None
         v = self.x[3:]
-        return self.x[:3] + v * (v @ v / (v @ v + SLOW ** 2)) * min(max(t - self.t, 0.0), MAX_AHEAD)
+        return self.x[:3] + v * ((v @ v) ** 2 / ((v @ v) ** 2 + SLOW ** 4)) * min(max(t - self.t, -MAX_BACK), MAX_AHEAD)

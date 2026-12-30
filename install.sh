@@ -23,6 +23,8 @@ Environment=PATH=$HOME/.local/bin:/usr/local/bin:/usr/bin:/bin
 ExecStart=$HERE/venv/bin/python -u $HERE/daemon.py
 Restart=on-failure
 RestartSec=10
+# one of adb's helpers ignores the polite stop, and held a restart up for 90 s
+TimeoutStopSec=4
 
 [Install]
 WantedBy=default.target

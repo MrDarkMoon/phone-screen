@@ -12,7 +12,7 @@ from solve import log_rot, rodrigues
 # Android's world frame (x east-ish, y north-ish, z up) -> SteamVR's (x right, y up, z back)
 VR_FROM_ANDROID = np.array([[1.0, 0, 0], [0, 0, 1.0], [0, -1.0, 0]])
 
-SLOW_TURN = 0.15        # rad/s: slower turning than this is mostly not carried forward
+SLOW_TURN = 0.1        # rad/s: slower turning than this is mostly not carried forward
 
 
 def quat_to_matrix(x, y, z, w):
@@ -70,5 +70,5 @@ class PhoneSensors:
         V = np.array([log_rot(R1.T @ R) for _, R in h])         # in the phone's own axes
         T0 = T - T.mean()
         w = T0 @ V / (T0 @ T0)                                  # turning rate, rad/s
-        w *= w @ w / (w @ w + SLOW_TURN ** 2)
-        return R1 @ rodrigues(w * max(0.0, min(t - t1, 0.12)))
+        w *= (w @ w) ** 2 / ((w @ w) ** 2 + SLOW_TURN ** 4)
+        return R1 @ rodrigues(w * max(-0.08, min(t - t1, 0.12)))

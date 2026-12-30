@@ -22,7 +22,7 @@ The phone app makes the real screen black, with six small steady **lights**: one
 - **At the start only three lights shine.** Three corners fit only one way round, so the phone's heading is found from nothing. Then the others come on.
 - **The side lights are at different heights**, so that no four lights look like another four.
 - **When the phone's sensors go quiet** (Wi-Fi stutters), the lights give its whole turn until the readings are back.
-- **The phone's Home and Recents buttons are off while tracking**, so a swipe on the black screen can't throw you out. They come back when tracking stops. If they ever don't: `adb shell cmd statusbar send-disable-flag none`, or restart the phone.
+- **The phone's Home and Recents buttons are off while tracking**, so a swipe on the black screen can't throw you out. Android's own bars can't be blocked, so the phone app sends them away again as soon as a swipe brings them up; their clock, icons and pull-down are off too. It all comes back when tracking stops. If it ever doesn't: `adb shell cmd statusbar send-disable-flag none`, or restart the phone.
 
 The phone and the headset match clocks over a ping/pong exchange, so every reading is placed at its true moment. The headset pose is sampled at 200 Hz and interpolated to each camera picture's time.
 

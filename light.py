@@ -39,7 +39,7 @@ def spots(img, mask, most=40):
         if not 3 <= area <= 900 or max(w, h) > 3.5 * min(w, h) or area < 0.45 * w * h:
             continue
         # in the dark the lens rim glows, and the mask's edge cuts that into bits like dots
-        if not mask[max(0, y - 8):y + h + 8, max(0, x - 8):x + w + 8].all():
+        if not mask[max(0, y - 2):y + h + 2, max(0, x - 2):x + w + 2].all():
             continue
         patch = f[y:y + h, x:x + w].astype(float) * (lab[y:y + h, x:x + w] == k)
         s = patch.sum()

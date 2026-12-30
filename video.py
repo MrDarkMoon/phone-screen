@@ -125,10 +125,10 @@ DOWN, UP, MOVE = 0, 1, 2
 
 
 class ButtonsOff:
-    """The phone's own Home and Recents buttons off while we track: a swipe on the black screen
+    """The phone's own Home and Recents buttons off while we track, and its bars blank: a swipe on the black screen
     brings them up, and the next touch would leave the tracking. One adb shell holds them off
     and puts them back when it ends, however it ends (stopped, crashed, Wi-Fi gone)."""
-    SCRIPT = ('trap "" HUP TERM; while :; do cmd statusbar send-disable-flag home recents; read -t 10 x; '
+    SCRIPT = ('trap "" HUP TERM; while :; do cmd statusbar send-disable-flag home recents statusbar-expansion notification-peek clock system-icons notification-icons; read -t 10 x; '
               '[ $? -eq 1 ] && break; done; cmd statusbar send-disable-flag none')
 
     def __init__(self, log=print):

@@ -34,7 +34,8 @@ HOME = Path.home()
 LOG_DIR = HOME / '.local/state/phone-screen'
 log = logging.getLogger('phone-screen')
 
-LEAD = 0.03         # s: how far ahead to draw
+LEAD = 0.03         # s: how far ahead to draw, if SteamVR doesn't say when the next picture is shown
+TRIM = -0.045       # s: match the phone as seen: the headset's camera picture of it is this much late (measured 2026-12-30)
 HOLD = 0.8          # s: how long the screen stays, where it was, once the lights are gone
 SILENT = 2.0        # s: how long the phone's sensors may be silent while its lights are seen
 COVERED = 5.0       # s: ...and while a hand covers some of them and the phone hasn't moved
@@ -68,6 +69,9 @@ class App:
         threading.Thread(target=self.watch_apps, daemon=True).start()
         self.buttons = video.ButtonsOff(log=log.info)
         self.buttons_next = 0.0
+        hmd = openvr.k_unTrackedDeviceIndex_Hmd
+        self.period = 1 / (self.sys.getFloatTrackedDeviceProperty(hmd, openvr.Prop_DisplayFrequency_Float) or 90.0)
+        self.to_light = self.sys.getFloatTrackedDeviceProperty(hmd, openvr.Prop_SecondsFromVsyncToPhotons_Float)
 
         self.cams = cameras.Cameras()
         self.heads = headhist.HeadHistory(self.sys)
@@ -218,7 +222,17 @@ class App:
             x, y = (-y, x) if x[1] > 0 else (y, -x)
         return np.stack([x, y, z], axis=1), turn
 
-    def step(self):
+    def beat(self):
+        """(when the picture we're about to place is seen, when to place the next one): once for each
+        of the headset's pictures, always at the same point of its beat."""
+        ok, since, _ = self.sys.getTimeSinceLastVsync()
+        now = time.monotonic()
+        if not ok or not 0 <= since < 0.05:
+            return now + LEAD + TRIM, now + self.period
+        since %= self.period
+        return now - since + 2 * self.period + self.to_light + TRIM, now - since + self.period + 0.002
+
+    def step(self, aim):
         now = time.monotonic()
         while self.sights:
             self.fusion.sight(*self.sights.popleft())
@@ -233,17 +247,17 @@ class App:
             landscape = bool(app and frame and frame[1] > frame[2])
             R = self.finder.R           # as the lights showed it, if the sensors have gone quiet
             if R is None or self.phone.silent(now) < 0.12:
-                R = yaw_matrix(self.finder.yaw) @ self.phone.R_ahead(now + LEAD)
+                R = yaw_matrix(self.finder.yaw) @ self.phone.R_ahead(aim)
             R, self.sideways = self.picture_axes(R, landscape)
             M = np.eye(4)
             M[:3, :3] = R
-            M[:3, 3] = self.fusion.position(now + LEAD) + R[:, 2] * 0.002
+            M[:3, 3] = self.fusion.position(aim) + R[:, 2] * 0.002
             sw, sh = device.current.screen_m
             self.ov.setOverlayWidthInMeters(self.handle, float(sh if landscape else sw))
             self.ov.setOverlayTransformAbsolute(self.handle, openvr.TrackingUniverseStanding, mat34(M))
             self.placed = True
-            if self.rec:            # D: what's drawn (when, centre, screen axes)
-                self.rec.write('D,%.4f,%.5f,%.5f,%.5f,%s\n' % (now, *M[:3, 3], ','.join('%.5f' % v for v in R.T.ravel())))
+            if self.rec:            # D: what's drawn (when it's seen, less LEAD; centre, screen axes)
+                self.rec.write('D,%.4f,%.5f,%.5f,%.5f,%s\n' % (aim - LEAD, *M[:3, 3], ','.join('%.5f' % v for v in R.T.ravel())))
         self.paint(now, app, frame)
         show = here and self.placed and (frame is not None or not app)
         if show != self.shown:
@@ -285,12 +299,13 @@ class App:
                 log.info('the phone stopped tracking: closing; since the last count: %s', dict(self.counts))
                 self.close()
                 return
-            self.step()
+            aim, following = self.beat()
+            self.step(aim)
             if t0 - logged > 30:
                 log.info('last 30 s: %s; sensor readings %d', dict(self.counts), self.phone.count - readings)
                 self.counts.clear()
                 readings, logged = self.phone.count, t0
-            time.sleep(max(0.0, 1 / 90 - (time.monotonic() - t0)))
+            time.sleep(max(0.0, following - time.monotonic()))
 
     def close(self):
         """Put the headset and the phone back as they were."""

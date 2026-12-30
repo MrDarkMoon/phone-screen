@@ -57,6 +57,7 @@ public class MainActivity extends Activity implements SensorEventListener {
     volatile boolean connected = false;
     volatile boolean tracking = false;
     SensorManager sm;
+    android.net.wifi.WifiManager.WifiLock wifi;     // while tracking: no dozing between packets
     LightView lights;
     LinearLayout startScreen;
     TextView status;
@@ -66,6 +67,9 @@ public class MainActivity extends Activity implements SensorEventListener {
     protected void onCreate(Bundle b) {
         super.onCreate(b);
         sm = (SensorManager) getSystemService(Context.SENSOR_SERVICE);
+        wifi = ((android.net.wifi.WifiManager) getApplicationContext().getSystemService(Context.WIFI_SERVICE))
+            .createWifiLock(android.net.wifi.WifiManager.WIFI_MODE_FULL_LOW_LATENCY, "phonescreen:tracking");
+        wifi.setReferenceCounted(false);
         FrameLayout root = new FrameLayout(this);
         lights = new LightView(this);
         lights.setVisibility(View.GONE);
@@ -123,6 +127,7 @@ public class MainActivity extends Activity implements SensorEventListener {
         lights.invalidate();
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         brightness(1f);
+        wifi.acquire();
         WindowInsetsController c = getWindow().getInsetsController();
         if (c != null) {
             c.hide(WindowInsets.Type.systemBars());
@@ -139,6 +144,8 @@ public class MainActivity extends Activity implements SensorEventListener {
         if (!tracking) return;
         tracking = false;
         sm.unregisterListener(this);
+        wifi.release();
+        ui.removeCallbacks(barsAway);
         getOnBackInvokedDispatcher().unregisterOnBackInvokedCallback(ignoreBack);
         getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         brightness(WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE);
@@ -154,6 +161,15 @@ public class MainActivity extends Activity implements SensorEventListener {
         super.onPause();
         stop();         // screen off or another app came up: nothing to track
     }
+
+    // Android shows its bars for some seconds after any swipe from the top or bottom edge, whatever an
+    // app asks for. But it drops them at once when the app itself asks for them; then they can be hidden.
+    final Runnable barsAway = () -> {
+        WindowInsetsController c = getWindow().getInsetsController();
+        if (c == null || !tracking) return;
+        c.show(WindowInsets.Type.systemBars());
+        ui.postDelayed(() -> { if (tracking) c.hide(WindowInsets.Type.systemBars()); }, 30);
+    };
 
     void brightness(float b) {
         WindowManager.LayoutParams lp = getWindow().getAttributes();
@@ -253,6 +269,9 @@ public class MainActivity extends Activity implements SensorEventListener {
         final Paint white = new Paint(Paint.ANTI_ALIAS_FLAG);
         float[] dots = START;           // x, y, width of each, mm
         long threeSince = 0;
+        final float[] downY = new float[32];        // by pointer id: where it touched down, and when
+        final long[] downAt = new long[32];
+        final boolean[] edge = new boolean[32];     // it started where Android looks for swipes
 
         LightView(Context c) {
             super(c);
@@ -295,6 +314,7 @@ public class MainActivity extends Activity implements SensorEventListener {
         @Override
         public boolean onTouchEvent(MotionEvent e) {
             int a = e.getActionMasked();
+            watchEdges(e, a);
             String act;
             switch (a) {
                 case MotionEvent.ACTION_DOWN: case MotionEvent.ACTION_POINTER_DOWN: act = "down"; break;
@@ -317,6 +337,28 @@ public class MainActivity extends Activity implements SensorEventListener {
                 threeSince = 0;
             }
             return true;
+        }
+
+        /** A swipe that makes Android show its bars (as its SystemGesturesPointerEventListener sees it). */
+        void watchEdges(MotionEvent e, int a) {
+            float mm = getResources().getDisplayMetrics().ydpi / 25.4f;
+            if (a == MotionEvent.ACTION_DOWN || a == MotionEvent.ACTION_POINTER_DOWN) {
+                int i = e.getActionIndex(), id = e.getPointerId(i);
+                if (id >= 32) return;
+                downY[id] = e.getY(i);
+                downAt[id] = e.getEventTime();
+                edge[id] = e.getY(i) < 14 * mm || e.getY(i) > getHeight() - 6 * mm;
+            } else if (a == MotionEvent.ACTION_MOVE) {
+                for (int i = 0; i < e.getPointerCount(); i++) {
+                    int id = e.getPointerId(i);
+                    if (id >= 32 || !edge[id] || Math.abs(e.getY(i) - downY[id]) < 3 * mm) continue;
+                    edge[id] = false;
+                    if (e.getEventTime() - downAt[id] > 600) continue;
+                    ui.removeCallbacks(barsAway);
+                    ui.postDelayed(barsAway, 40);       // once Android has brought them up...
+                    ui.postDelayed(barsAway, 400);      // ...and again, in case it was slower than that
+                }
+            }
         }
 
         void sendTouch(String act, MotionEvent e, int i, float w, float h) {
