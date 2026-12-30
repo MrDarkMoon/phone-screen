@@ -1,5 +1,5 @@
 """Copy the phone's real home screen: a picture of each page and each folder, and where
-every app is on them, for the home screen Phone Screen draws in VR (home.py).
+every app is on them, for the home screen Real Phone VR draws in VR (home.py).
 
 Android shows its normal home screen only on the real display, and the real display
 shows only the tracking lights, so the hidden display's home is a copy. This takes over the

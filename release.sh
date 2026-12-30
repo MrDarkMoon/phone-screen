@@ -23,7 +23,7 @@ cp android/build/PhoneScreen.apk "$APK"
 (cd dist && sha256sum "PhoneScreen-v$V.apk" > "PhoneScreen-v$V.apk.sha256")
 echo "made $APK"
 cat dist/PhoneScreen-v$V.apk.sha256
-NOTES="Phone Screen's phone app, version $V. Install it on the phone (allow installs from your file manager or browser), then see the README for the headset side."
+NOTES="Real Phone VR's phone app, version $V. Install it on the phone (allow installs from your file manager or browser), then see the README for the headset side."
 if [ "$2" = --publish ]; then
     if [ -z "$(git branch -r --contains HEAD)" ]; then
         echo "push this commit to GitHub first (the release points at it)"; exit 1
@@ -32,7 +32,7 @@ if [ "$2" = --publish ]; then
     read ok
     [ "$ok" = y ] || { echo "not published"; exit 0; }
     distrobox enter dev -- gh release create "v$V" "$PWD/$APK" "$PWD/$APK.sha256" \
-        --title "Phone Screen v$V" --notes "$NOTES" --target "$(git rev-parse HEAD)"
+        --title "Real Phone VR v$V" --notes "$NOTES" --target "$(git rev-parse HEAD)"
 else
     echo "to publish it:  ./release.sh $V --publish"
 fi

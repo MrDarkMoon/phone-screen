@@ -39,7 +39,7 @@ import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.TimeUnit;
 
 /**
- * Phone Screen's phone side. One button: Start tracking. Then the screen goes black but for a
+ * Real Phone VR's phone side. One button: Start tracking. Then the screen goes black but for a
  * steady light in each corner, which the headset's cameras find, and the app sends the Frame
  * how the phone is turned and every touch, over adb (adb reverse tcp:8778 brings
  * 127.0.0.1:8778 to the Frame).
@@ -80,7 +80,7 @@ public class MainActivity extends Activity implements SensorEventListener {
         startScreen.setGravity(Gravity.CENTER);
         startScreen.setBackgroundColor(Color.rgb(24, 28, 36));
         TextView title = new TextView(this);
-        title.setText("Phone Screen");
+        title.setText("Real Phone VR");
         title.setTextSize(30);
         title.setTextColor(Color.WHITE);
         title.setGravity(Gravity.CENTER);

@@ -1,5 +1,5 @@
 #!/bin/sh
-# Builds Phone Screen's phone app: android/build/PhoneScreen.apk. Runs in the dev distrobox
+# Builds Real Phone VR's phone app: android/build/PhoneScreen.apk. Runs in the dev distrobox
 # (Java is there); no gradle, just the SDK's tools. aapt2 and zipalign run through FEX.
 set -e
 cd "$(dirname "$0")"

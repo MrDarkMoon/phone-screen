@@ -1,4 +1,4 @@
-"""Phone Screen's background service: it waits quietly for the phone app's Start tracking,
+"""Real Phone VR's background service: it waits quietly for the phone app's Start tracking,
 then runs the tracker (phone_screen.py) until tracking stops, and puts the headset back
 to normal.
 

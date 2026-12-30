@@ -1,4 +1,4 @@
-"""Phone Screen: your Android phone's screen in VR, on top of the real phone.
+"""Real Phone VR: your Android phone's screen in VR, on top of the real phone.
 
 The real phone's screen is black but for six steady lights. The headset's
 cameras find those (light.py), and with the phone's motion sensors (sensors.py) they say

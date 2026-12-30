@@ -1,4 +1,4 @@
-"""The home screen Phone Screen shows in VR: a copy of the phone's real one (homecap.py).
+"""The home screen Real Phone VR shows in VR: a copy of the phone's real one (homecap.py).
 
 Tap an app and it opens on the hidden display; tap a folder and it opens. While an app
 is open, touches go to it, except the phone's usual gestures: swipe up from the bottom

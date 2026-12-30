@@ -1,12 +1,12 @@
-# Phone Screen
+# Real Phone VR
 
 Use your real Android phone inside VR on the **Steam Frame**. The headset tracks the phone you're holding, and its screen is drawn in VR exactly on top of it. Your apps, your touches and your phone's sound all work, with no PC needed: everything runs on the headset.
 
-![Phone Screen demo: the phone's screen drawn in VR on top of the real phone, seen through the headset's passthrough](docs/demo.gif)
+![Real Phone VR demo: the phone's screen drawn in VR on top of the real phone, seen through the headset's passthrough](docs/demo.gif)
 
 *What you see in the headset. (This was recorded with an older version, which showed a marker pattern on the phone. Now the phone is black with six small lights.)*
 
-Phone Screen is an independent hobby project. It is not made by, or affiliated with, Valve or Google. It is experimental and works, but it isn't finished. Ideas and pull requests are very welcome. That's why it's here.
+Real Phone VR (called Phone Screen until December 2026) is an independent hobby project. It is not made by, or affiliated with, Valve or Google. It is experimental and works, but it isn't finished. Ideas and pull requests are very welcome. That's why it's here.
 
 ## How it works
 
@@ -39,7 +39,7 @@ The phone and the headset match clocks over a ping/pong exchange, so every readi
 On the Steam Frame, in this folder:
 
 1. **Python side:** `./setup.sh` (Python venv, scrcpy server).
-2. **Phone app:** either download `PhoneScreen-vN.apk` from the [Releases](https://github.com/MrDarkMoon/phone-screen/releases) page, or build it yourself:
+2. **Phone app:** either download `PhoneScreen-vN.apk` from the [Releases](https://github.com/MrDarkMoon/real-phone-vr/releases) page, or build it yourself:
    ```sh
    android/sdk-setup.sh                       # Android build tools (aapt2/zipalign through FEX on the ARM Frame)
    distrobox enter dev -- android/build.sh    # builds android/build/PhoneScreen.apk
@@ -62,7 +62,7 @@ The corner lights are 54 mm apart across and 136 mm apart up and down, which sui
 
 ## Use
 
-Open **Phone Screen** on the phone and press **Start tracking**. The service starts the camera feed and the tracker, and your phone's screen appears in VR on the phone. To stop, hold three fingers on the screen for 2 seconds. About 15 seconds later everything is switched off and the headset is back to normal.
+Open **Real Phone VR** on the phone (version 12 and older are still called Phone Screen) and press **Start tracking**. The service starts the camera feed and the tracker, and your phone's screen appears in VR on the phone. To stop, hold three fingers on the screen for 2 seconds. About 15 seconds later everything is switched off and the headset is back to normal.
 
 To run it by hand instead: `venv/bin/python -u phone_screen.py` (add `PHONE_REC=1` to record `~/.local/state/phone-screen/track.csv` for analysis).
 

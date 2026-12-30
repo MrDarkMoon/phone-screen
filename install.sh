@@ -1,5 +1,5 @@
 #!/bin/sh
-# Installs Phone Screen's background service (daemon.py) as a systemd user service, started
+# Installs Real Phone VR's background service (daemon.py) as a systemd user service, started
 # with the session: it waits for the phone app's Start tracking. ./install.sh remove takes it out.
 set -e
 HERE=$(cd "$(dirname "$0")" && pwd)
@@ -15,7 +15,7 @@ fi
 mkdir -p "$(dirname "$UNIT")"
 cat > "$UNIT" <<UNIT
 [Unit]
-Description=Phone Screen: track the phone and show its screen in VR while its app is tracking
+Description=Real Phone VR: track the phone and show its screen in VR while its app is tracking
 
 [Service]
 WorkingDirectory=$HERE

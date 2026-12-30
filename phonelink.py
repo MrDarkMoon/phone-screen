@@ -1,4 +1,4 @@
-"""The link to Phone Screen's own phone app (android/): one connection for the lights on its
+"""The link to Real Phone VR's own phone app (android/): one connection for the lights on its
 screen, its motion sensors and its touches.
 
 The app connects to 127.0.0.1:8778 on the phone; adb reverse brings that here. Sensor
