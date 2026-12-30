@@ -11,3 +11,7 @@ phone.png
 dist/
 docs/*.mp4
 venv-old*/
+adb/
+PhoneScreen.apk
+manifest
+PhoneScreen.version

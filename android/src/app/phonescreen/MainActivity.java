@@ -46,9 +46,14 @@ import java.util.concurrent.TimeUnit;
  *
  * Lines it sends:  hello W H XDPI YDPI px=WxH dpi=D name=MODEL  (the real screen, in pixels, and its density)
  *                  | r T x y z w (game rotation vector) | t ACTION ID X Y P | pong N T | stopped
- * Lines it reads:  ping N | start | stop
+ *                  | bt TOKEN (its Bluetooth link listens) | torch 0/1 (the flashlight, when it changes)
+ * Lines it reads:  ping N | start | stop | torch 0/1
  *                  | dots X Y D [X Y D ...]  the lights to show: X right and Y above the screen's centre, D wide, mm
  * T is the sensor's own time (elapsedRealtimeNanos); ping/pong lets the Frame match clocks.
+ *
+ * While tracking, the sensor readings also go over Bluetooth, as the Wi-Fi stalls at times: the
+ * Frame uses whichever comes first. No pairing: the Frame asks the phone for our service's channel (SDP),
+ * connects and says "hi TOKEN".
  */
 public class MainActivity extends Activity implements SensorEventListener {
     static final int PORT = 8778;
@@ -56,6 +61,13 @@ public class MainActivity extends Activity implements SensorEventListener {
     final LinkedBlockingQueue<String> out = new LinkedBlockingQueue<>(2000);
     volatile boolean connected = false;
     volatile boolean tracking = false;
+    final LinkedBlockingQueue<String> btOut = new LinkedBlockingQueue<>(100);
+    volatile boolean btConnected = false;
+    volatile android.bluetooth.BluetoothServerSocket btServer;
+    volatile String btWhere = null;                 // "bt TOKEN", once it listens
+    android.hardware.camera2.CameraManager cam;
+    volatile String torchId = null;                 // the camera with the flashlight
+    volatile boolean torchOn = false;
     SensorManager sm;
     android.net.wifi.WifiManager.WifiLock wifi;     // while tracking: no dozing between packets
     LightView lights;
@@ -70,6 +82,10 @@ public class MainActivity extends Activity implements SensorEventListener {
         wifi = ((android.net.wifi.WifiManager) getApplicationContext().getSystemService(Context.WIFI_SERVICE))
             .createWifiLock(android.net.wifi.WifiManager.WIFI_MODE_FULL_LOW_LATENCY, "phonescreen:tracking");
         wifi.setReferenceCounted(false);
+        cam = (android.hardware.camera2.CameraManager) getSystemService(Context.CAMERA_SERVICE);
+        cam.registerTorchCallback(torch, ui);
+        if (checkSelfPermission(android.Manifest.permission.BLUETOOTH_CONNECT) != android.content.pm.PackageManager.PERMISSION_GRANTED)
+            requestPermissions(new String[] {android.Manifest.permission.BLUETOOTH_CONNECT}, 1);
         FrameLayout root = new FrameLayout(this);
         lights = new LightView(this);
         lights.setVisibility(View.GONE);
@@ -112,6 +128,38 @@ public class MainActivity extends Activity implements SensorEventListener {
         showStatus();
 
         new Thread(this::linkLoop, "link").start();
+        new Thread(this::btLoop, "bluetooth").start();
+    }
+
+    @Override
+    protected void onDestroy() {
+        super.onDestroy();
+        cam.unregisterTorchCallback(torch);
+        System.exit(0);         // its threads would go on, beside those of the next start
+    }
+
+    // ---- the flashlight, for the pull-down in VR
+
+    final android.hardware.camera2.CameraManager.TorchCallback torch = new android.hardware.camera2.CameraManager.TorchCallback() {
+        @Override
+        public void onTorchModeChanged(String id, boolean on) {
+            if (torchId != null && !torchId.equals(id)) return;
+            torchId = id;
+            torchOn = on;
+            sendTorch();
+        }
+    };
+
+    void sendTorch() {
+        if (torchId != null) send("torch " + (torchOn ? 1 : 0));
+    }
+
+    void setTorch(boolean on) {
+        try {
+            if (torchId != null) cam.setTorchMode(torchId, on);
+        } catch (Exception e) {
+            sendTorch();        // the camera is in use: say it's still as it was
+        }
     }
 
     void showStatus() {
@@ -138,6 +186,7 @@ public class MainActivity extends Activity implements SensorEventListener {
         Sensor rot = sm.getDefaultSensor(Sensor.TYPE_GAME_ROTATION_VECTOR);
         if (rot != null) sm.registerListener(this, rot, 5000);
         sendHello();
+        closeBt();              // listen afresh, now that we track
     }
 
     void stop() {
@@ -145,6 +194,7 @@ public class MainActivity extends Activity implements SensorEventListener {
         tracking = false;
         sm.unregisterListener(this);
         wifi.release();
+        closeBt();
         ui.removeCallbacks(barsAway);
         getOnBackInvokedDispatcher().unregisterOnBackInvokedCallback(ignoreBack);
         getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
@@ -182,7 +232,15 @@ public class MainActivity extends Activity implements SensorEventListener {
         Rect scr = getWindowManager().getMaximumWindowMetrics().getBounds();
         int w = scr.width(), h = scr.height();
         send("hello " + w + " " + h + " " + dm.xdpi + " " + dm.ydpi + " px=" + w + "x" + h
-             + " dpi=" + dm.densityDpi + " name=" + android.os.Build.MODEL.replaceAll("\\s+", "_"));
+             + " dpi=" + dm.densityDpi + " app=" + version() + " name=" + android.os.Build.MODEL.replaceAll("\\s+", "_"));
+    }
+
+    int version() {
+        try {
+            return (int) getPackageManager().getPackageInfo(getPackageName(), 0).getLongVersionCode();
+        } catch (Exception e) {
+            return 0;
+        }
     }
 
     void send(String line) {
@@ -194,7 +252,11 @@ public class MainActivity extends Activity implements SensorEventListener {
     @Override
     public void onSensorChanged(SensorEvent e) {
         float[] v = e.values;
-        send("r " + e.timestamp + " " + v[0] + " " + v[1] + " " + v[2] + " " + (v.length > 3 ? v[3] : -1));
+        String line = "r " + e.timestamp + " " + v[0] + " " + v[1] + " " + v[2] + " " + (v.length > 3 ? v[3] : -1);
+        send(line);
+        if (btConnected) {
+            while (!btOut.offer(line)) btOut.poll();        // behind: the newest matter most
+        }
     }
 
     @Override
@@ -211,6 +273,9 @@ public class MainActivity extends Activity implements SensorEventListener {
                 connected = true;
                 showStatus();
                 if (tracking) sendHello();
+                sendTorch();
+                String where = btWhere;
+                if (where != null) send(where);
                 Thread reader = new Thread(() -> readLoop(s), "link-read");
                 reader.start();
                 OutputStream os = s.getOutputStream();
@@ -251,6 +316,8 @@ public class MainActivity extends Activity implements SensorEventListener {
                     ui.post(() -> lights.setDots(d));
                 } else if (w[0].equals("start")) {
                     ui.post(this::start);
+                } else if (w[0].equals("torch") && w.length > 1) {
+                    ui.post(() -> setTorch(w[1].equals("1")));
                 } else if (w[0].equals("stop")) {
                     ui.post(this::stop);
                 }
@@ -259,6 +326,80 @@ public class MainActivity extends Activity implements SensorEventListener {
             // closed
         }
         try { s.close(); } catch (Exception e) { }
+    }
+
+    // ---- the same readings over Bluetooth
+
+    void closeBt() {
+        android.bluetooth.BluetoothServerSocket b = btServer;
+        try { if (b != null) b.close(); } catch (Exception e) { }
+    }
+
+    void btLoop() {
+        while (true) {
+            if (!tracking) {
+                SystemClock.sleep(200);
+                continue;
+            }
+            try {
+                android.bluetooth.BluetoothAdapter a = ((android.bluetooth.BluetoothManager) getSystemService(Context.BLUETOOTH_SERVICE)).getAdapter();
+                if (a == null || !a.isEnabled()) throw new java.io.IOException("Bluetooth is off");
+                try (android.bluetooth.BluetoothServerSocket server = a.listenUsingInsecureRfcommWithServiceRecord(
+                        "Real Phone VR", java.util.UUID.fromString("5c3a7c1e-3c0b-4c55-9d53-8f1a7b0e2d13"))) {
+                    btServer = server;
+                    String token = Long.toHexString(new java.security.SecureRandom().nextLong());
+                    btWhere = "bt " + token;
+                    send(btWhere);
+                    while (tracking) {
+                        try (android.bluetooth.BluetoothSocket s = server.accept()) {
+                            btServe(s, token);
+                        }
+                    }
+                }
+            } catch (Exception e) {
+                // off, not allowed, or tracking has stopped: Wi-Fi alone does it too
+            }
+            btServer = null;
+            btWhere = null;
+            SystemClock.sleep(tracking ? 2000 : 200);
+        }
+    }
+
+    void btServe(android.bluetooth.BluetoothSocket s, String token) throws Exception {
+        BufferedReader in = new BufferedReader(new InputStreamReader(s.getInputStream(), StandardCharsets.UTF_8));
+        // somebody who connects and says nothing mustn't keep the Frame out
+        Runnable late = () -> { try { s.close(); } catch (Exception e) { } };
+        ui.postDelayed(late, 3000);
+        String hi = in.readLine();
+        ui.removeCallbacks(late);
+        if (!("hi " + token).equals(hi)) return;
+        btOut.clear();
+        btConnected = true;
+        Thread reader = new Thread(() -> {
+            try {
+                String line;
+                while ((line = in.readLine()) != null) {
+                    if (line.startsWith("ping ")) btOut.offer("pong " + line.substring(5).trim() + " " + SystemClock.elapsedRealtimeNanos());
+                }
+            } catch (Exception e) { }
+            btConnected = false;
+        }, "bluetooth-read");
+        reader.start();
+        try {
+            OutputStream os = s.getOutputStream();
+            List<String> batch = new ArrayList<>();
+            while (tracking && btConnected) {
+                String first = btOut.poll(500, TimeUnit.MILLISECONDS);
+                if (first == null) continue;
+                batch.clear();
+                batch.add(first);
+                btOut.drainTo(batch);
+                os.write((String.join("\n", batch) + "\n").getBytes(StandardCharsets.UTF_8));
+                os.flush();
+            }
+        } finally {
+            btConnected = false;
+        }
     }
 
     // ---- the lights, and the touches on the black screen

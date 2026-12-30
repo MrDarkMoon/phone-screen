@@ -20,7 +20,7 @@ Description=Real Phone VR: track the phone and show its screen in VR while its a
 [Service]
 WorkingDirectory=$HERE
 Environment=PATH=$HOME/.local/bin:/usr/local/bin:/usr/bin:/bin
-ExecStart=$HERE/venv/bin/python -u $HERE/daemon.py
+ExecStart=$HERE/run.sh
 Restart=on-failure
 RestartSec=10
 # one of adb's helpers ignores the polite stop, and held a restart up for 90 s
@@ -30,5 +30,6 @@ TimeoutStopSec=4
 WantedBy=default.target
 UNIT
 systemctl --user daemon-reload
-systemctl --user enable --now phone-screen.service
+systemctl --user enable phone-screen.service
+systemctl --user restart phone-screen.service      # restart: after an update it's the new version
 systemctl --user --no-pager status phone-screen.service | head -5

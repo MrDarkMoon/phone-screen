@@ -19,11 +19,11 @@ import time
 from pathlib import Path
 
 import device
+import frametop
 import video
 
 HERE = Path(__file__).resolve().parent
 PORT = 8778
-CAMD = Path(os.environ.get('FRAMETOP', Path.home() / 'frametop')) / 'hands/build/ft-camd'
 LOG = Path.home() / '.local/state/phone-screen/daemon.log'
 log = logging.getLogger('phone-screen-daemon')
 
@@ -91,7 +91,7 @@ def wait_for_start():
 def run_tracking():
     started_camd = None
     if not camd_running():
-        started_camd = subprocess.Popen([str(CAMD), '--status', '300'], stdout=subprocess.DEVNULL,
+        started_camd = subprocess.Popen([str(frametop.CAMD), '--status', '300'], stdout=subprocess.DEVNULL,
                                         stderr=subprocess.DEVNULL)
         log.info('camera feed started')
         time.sleep(2)
@@ -114,6 +114,7 @@ def main():
     logging.basicConfig(level=logging.INFO, format='%(asctime)s %(message)s',
                         handlers=[logging.StreamHandler(), logging.FileHandler(LOG)])
     os.environ.setdefault('XDG_RUNTIME_DIR', '/run/user/%d' % os.getuid())
+    video.start_server()
     log.info('waiting for the phone app')
     while True:
         try:

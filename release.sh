@@ -1,8 +1,8 @@
 #!/bin/sh
-# Makes a ready-built phone app for a GitHub Release, so people can install it without
-# building it themselves.
+# Makes a GitHub Release: the phone app, and one file with everything for the headset, which
+# get.sh installs.
 #
-#   ./release.sh 6            builds app version 6 into dist/: PhoneScreen-v6.apk and its sha256
+#   ./release.sh 6            builds app version 6 into dist/, and real-phone-vr.tar.gz
 #   ./release.sh 6 --publish  ...and publishes it as GitHub release v6 (asks first)
 #
 # Needs the 'dev' distrobox (Java, adb and the gh CLI logged in) and the Android build tools
@@ -20,18 +20,34 @@ distrobox enter dev -- env VERSION="$V" VERSION_NAME="1.$V" "$PWD/android/build.
 mkdir -p dist
 APK=dist/PhoneScreen-v$V.apk
 cp android/build/PhoneScreen.apk "$APK"
-(cd dist && sha256sum "PhoneScreen-v$V.apk" > "PhoneScreen-v$V.apk.sha256")
-echo "made $APK"
+# everything the headset needs in one file, for get.sh: our files, adb, scrcpy's server, the app
+[ -x adb/adb ] || android/tools/adb-bundle.sh
+[ -f scrcpy-server-v4.1 ] || ./setup.sh
+B=$(mktemp -d)
+trap 'rm -rf "$B"' EXIT
+git ls-files | grep -vE '^(android/|docs/|release\.sh|record_demo\.sh|\.gitignore|get\.sh)' | tar -cf - -T - | tar -xf - -C "$B"
+cp -r adb scrcpy-server-v4.1 "$B/"
+cp "$APK" "$B/PhoneScreen.apk"
+echo "$V" > "$B/PhoneScreen.version"
+(cd "$B" && find . -type f | sed 's#^\./##' | sort > /tmp/rpv-manifest.$$ && mv /tmp/rpv-manifest.$$ manifest)
+tar -czf dist/real-phone-vr.tar.gz -C "$B" --owner=0 --group=0 .
+(cd dist && sha256sum "PhoneScreen-v$V.apk" > "PhoneScreen-v$V.apk.sha256" && sha256sum real-phone-vr.tar.gz > real-phone-vr.tar.gz.sha256)
+ls -l "$APK" dist/real-phone-vr.tar.gz
 cat dist/PhoneScreen-v$V.apk.sha256
-NOTES="Real Phone VR's phone app, version $V. Install it on the phone (allow installs from your file manager or browser), then see the README for the headset side."
+NOTES="To install or update, open Konsole on the Steam Frame and run:
+
+    curl -fsSL https://raw.githubusercontent.com/MrDarkMoon/real-phone-vr/main/get.sh | bash
+
+It brings everything, puts the app on your phone, and tells you what to do at each step. You don't need to download anything from here yourself."
 if [ "$2" = --publish ]; then
     if [ -z "$(git branch -r --contains HEAD)" ]; then
         echo "push this commit to GitHub first (the release points at it)"; exit 1
     fi
     printf 'Publish GitHub release v%s with %s? [y/N] ' "$V" "$APK"
-    read ok
+    read ok < /dev/tty
     [ "$ok" = y ] || { echo "not published"; exit 0; }
     distrobox enter dev -- gh release create "v$V" "$PWD/$APK" "$PWD/$APK.sha256" \
+        "$PWD/dist/real-phone-vr.tar.gz" "$PWD/dist/real-phone-vr.tar.gz.sha256" \
         --title "Real Phone VR v$V" --notes "$NOTES" --target "$(git rev-parse HEAD)"
 else
     echo "to publish it:  ./release.sh $V --publish"

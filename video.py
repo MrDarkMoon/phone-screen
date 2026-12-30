@@ -5,6 +5,7 @@ own speaker is quiet. It plays here through PipeWire, so it comes out of the hea
 import os
 import queue
 import random
+import shutil
 import socket
 import struct
 import subprocess
@@ -22,9 +23,30 @@ CHOSEN = bool(PHONE)
 PORT = 27183
 
 
+def find_adb():
+    """SteamOS has no adb of its own: ours comes with a release (adb/), else one on the PATH, else
+    the one in a 'dev' distrobox."""
+    ours = os.path.join(HERE, 'adb/adb')
+    if os.access(ours, os.X_OK):
+        return [ours]
+    there = shutil.which('adb')
+    return [there] if there else ['distrobox', 'enter', 'dev', '--', 'adb']
+
+
+ADB = find_adb()
+
+
 def adb_cmd(*args):
-    """adb runs in the 'dev' distrobox (SteamOS has none of its own)."""
-    return ['distrobox', 'enter', 'dev', '--', 'adb'] + (['-s', PHONE] if PHONE else []) + list(args)
+    return ADB + (['-s', PHONE] if PHONE else []) + list(args)
+
+
+def start_server():
+    """adb's own background server, apart from our service: systemd would stop it with us, and
+    the phone would have to be found again."""
+    if len(ADB) == 1:
+        subprocess.run(['systemd-run', '--user', '--scope', '--quiet', '--collect'] + ADB + ['start-server'],
+                       env=dict(os.environ, XDG_RUNTIME_DIR='/run/user/%d' % os.getuid()),
+                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
 
 def adb(*args, **kw):
@@ -44,7 +66,7 @@ def pick_phone():
     phone can be listed twice: then the first that answers. Two different phones: '' (set
     PHONE_SERIAL)."""
     env = dict(os.environ, XDG_RUNTIME_DIR='/run/user/%d' % os.getuid())
-    base = ['distrobox', 'enter', 'dev', '--', 'adb']
+    base = ADB
     out = subprocess.run(base + ['devices'], env=env, capture_output=True, text=True).stdout
     names = [line.split('\t')[0] for line in out.splitlines() if line.endswith('\tdevice')]
     answers = {}
@@ -66,7 +88,7 @@ def adb_bytes(*args):
 
 
 class Shell:
-    """One `adb shell` kept open for commands asked often: starting adb (and its distrobox)
+    """One `adb shell` kept open for commands asked often: starting adb
     for each costs far more than the command itself. Started again if it dies."""
 
     def __init__(self):

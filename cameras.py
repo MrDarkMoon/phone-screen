@@ -3,7 +3,6 @@
 +x right, +y up, -z forward, metres.
 """
 import json
-import os
 import sys
 import time
 from pathlib import Path
@@ -11,7 +10,9 @@ from pathlib import Path
 import cv2
 import numpy as np
 
-sys.path.insert(0, os.path.join(os.environ.get('FRAMETOP', os.path.expanduser('~/frametop')), 'hands/tools'))
+import frametop
+
+sys.path.insert(0, str(frametop.HOME / 'hands/tools'))
 import calib  # noqa: E402
 from ring import Ring  # noqa: E402
 

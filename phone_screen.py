@@ -65,7 +65,7 @@ class App:
         # apps run on a virtual display the size of the real screen; only VR shows it
         log.info('phone: %s', device.current.describe())
         self.video = video.PhoneVideo(max_size=900, log=log.info, new_display=device.current.display, audio=True)
-        self.home = home.Home(self.video, log=log.info)
+        self.home = home.Home(self.video, log=log.info, link=self.phone)
         threading.Thread(target=self.watch_apps, daemon=True).start()
         self.buttons = video.ButtonsOff(log=log.info)
         self.buttons_next = 0.0
@@ -104,6 +104,10 @@ class App:
 
     def on_phone(self, phone):
         """The app said hello with a different phone than the one we started with."""
+        if light.places(phone.screen_mm) != light.DOTS_MM:
+            log.info('another size of phone: starting again for it')
+            self.buttons.set(False)
+            os._exit(0)                     # the service starts us again when the app says hello
         if phone.display != self.video.new_display:
             self.video.set_display(phone.display)
 
@@ -258,6 +262,7 @@ class App:
             self.placed = True
             if self.rec:            # D: what's drawn (when it's seen, less LEAD; centre, screen axes)
                 self.rec.write('D,%.4f,%.5f,%.5f,%.5f,%s\n' % (aim - LEAD, *M[:3, 3], ','.join('%.5f' % v for v in R.T.ravel())))
+        self.home.tick()
         self.paint(now, app, frame)
         show = here and self.placed and (frame is not None or not app)
         if show != self.shown:
@@ -302,7 +307,10 @@ class App:
             aim, following = self.beat()
             self.step(aim)
             if t0 - logged > 30:
-                log.info('last 30 s: %s; sensor readings %d', dict(self.counts), self.phone.count - readings)
+                log.info('last 30 s: %s; sensor readings %d, first by %s, longest wait %.0f ms', dict(self.counts),
+                         self.phone.count - readings, dict(self.phone.first), 1e3 * self.phone.gap)
+                self.phone.first.clear()
+                self.phone.gap = 0.0
                 self.counts.clear()
                 readings, logged = self.phone.count, t0
             time.sleep(max(0.0, following - time.monotonic()))

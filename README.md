@@ -15,41 +15,40 @@ The phone app makes the real screen black, with six small steady **lights**: one
 | Source | What it gives |
 |---|---|
 | Headset tracking cameras ([Frametop](https://github.com/DeeJanuz/frametop)'s `ft-camd`) | Where the lights are. At least three must be seen at their known distances apart, on a screen that faces the headset. That gives the phone's place and its heading. |
-| Phone motion sensors (game rotation vector, about 200 Hz) | How the phone is tilted and turned between camera pictures. |
+| Phone motion sensors (game rotation vector, about 200 Hz), over Wi-Fi and Bluetooth | How the phone is tilted and turned between camera pictures. |
 | The same camera pictures | Your hand over the phone, cut out and drawn on the VR screen (in grey). |
 
 - **A light under your finger goes dark**, so its glow doesn't hide the finger, and comes back when the finger leaves. Two at most: the others carry the tracking.
 - **At the start only three lights shine.** Three corners fit only one way round, so the phone's heading is found from nothing. Then the others come on.
 - **The side lights are at different heights**, so that no four lights look like another four.
-- **When the phone's sensors go quiet** (Wi-Fi stutters), the lights give its whole turn until the readings are back.
+- **The sensor readings come over Wi-Fi and Bluetooth at once**, and the first copy to arrive is used, because Wi-Fi stalls at times. Bluetooth needs no pairing: the phone app says where it listens. If it's off, Wi-Fi does it alone.
+- **When the phone's sensors go quiet**, the lights give its whole turn until the readings are back.
 - **The phone's Home and Recents buttons are off while tracking**, so a swipe on the black screen can't throw you out. Android's own bars can't be blocked, so the phone app sends them away again as soon as a swipe brings them up; their clock, icons and pull-down are off too. It all comes back when tracking stops. If it ever doesn't: `adb shell cmd statusbar send-disable-flag none`, or restart the phone.
 
 The phone and the headset match clocks over a ping/pong exchange, so every reading is placed at its true moment. The headset pose is sampled at 200 Hz and interpolated to each camera picture's time.
 
-## What you need
+## Install
 
-- A Steam Frame running SteamOS with SteamVR.
-- [Frametop](https://github.com/DeeJanuz/frametop)'s camera broker `ft-camd` (in `hands/`). **Also apply `frametop-camd-exact-buffers.patch`** (see below).
-- A `dev` distrobox with `adb` (`android-tools`) and Java (JDK 17 or newer), to build the phone app.
-- An Android phone (Android 13 or newer) with wireless debugging paired to the headset. Developed on a Pixel 9 Pro XL (Android 16), but other phones should work: the app measures your phone itself (see [Other phones](#other-phones)).
-- Optional: `clip-tts` on the PATH, for spoken status messages.
+You need a Steam Frame and a phone with **Android 13 or newer**, on the same Wi-Fi. No PC.
 
-## Setup
-
-On the Steam Frame, in this folder:
-
-1. **Python side:** `./setup.sh` (Python venv, scrcpy server).
-2. **Phone app:** either download `PhoneScreen-vN.apk` from the [Releases](https://github.com/MrDarkMoon/real-phone-vr/releases) page, or build it yourself:
+1. **Install [Frametop](https://github.com/Frametop/frametop#install-on-the-headset)** (0.4.3 or newer) on the headset, with **Hand tracking** ticked. Real Phone VR uses it to read the headset's cameras.
+2. In desktop mode on the headset, open **Konsole** and paste this:
    ```sh
-   android/sdk-setup.sh                       # Android build tools (aapt2/zipalign through FEX on the ARM Frame)
-   distrobox enter dev -- android/build.sh    # builds android/build/PhoneScreen.apk
+   curl -fsSL https://raw.githubusercontent.com/MrDarkMoon/real-phone-vr/main/get.sh | bash
    ```
-   A self-built app is signed with your own key, so it can't install over a release one (uninstall that first).
-3. **Wireless debugging:** on the phone, turn on Developer options, then Wireless debugging. Pair once from the Frame: `distrobox enter dev -- adb pair IP:PORT` (the phone shows both and a code). Check with `distrobox enter dev -- adb devices`. If two different phones are connected, set `PHONE_SERIAL`.
-4. **Install the app:** `distrobox enter dev -- adb install PhoneScreen.apk`, or copy the APK to the phone and open it there.
-5. **Background service:** `./install.sh`. It starts tracking whenever the phone app does.
+3. **Follow the windows that open.** They tell you what to tap on the phone, ask for the six numbers it shows, and put the app on it.
 
-### Other phones
+That's all. To **update**, run the same line again. To connect the phone again or put something right, open **Real Phone VR setup** from the menu.
+
+| | |
+|---|---|
+| See what's missing | `python3 ~/.local/share/phone-screen/installer.py --check` |
+| Remove it | the same line, with ` -s -- --remove` after `bash` |
+| Spoken messages (optional) | `clip-tts` on the PATH |
+
+Wireless debugging gives the headset full access to the phone, so only pair a headset that's yours. To take it back, remove the headset under **Wireless debugging > Paired devices** on the phone.
+
+## Other phones
 
 You don't need to change any code for a different phone. When you press Start tracking, the app sends the Frame:
 
@@ -58,7 +57,7 @@ You don't need to change any code for a different phone. When you press Start tr
 
 The Frame saves these in `~/.config/phone-screen/phone.json` and writes them to the log (`~/.local/state/phone-screen/phone-screen.log`, a line starting `phone app tracking:`). Check that line: the millimetres should match your phone's real screen. If the phone reports a nonsense density, the Pixel's size is used and the log says so.
 
-The corner lights are 54 mm apart across and 136 mm apart up and down, which suits a big phone. On a smaller screen some would fall off the edge: change `DOTS_MM` in `light.py` and `START` in `MainActivity.java` together.
+The lights move closer together on a smaller screen by themselves (`places` in `light.py`). So far only a Pixel 9 Pro XL has really been tried, so reports from other phones are very welcome.
 
 ## Use
 
@@ -77,21 +76,27 @@ venv/bin/python replay.py track.csv --set ACCEL_NOISE=2   # the same, with one o
 
 It prints how far the drawn screen was from where the cameras then saw the phone, in the recording and in the replay. Change `fusion.py` and run it again to see if your idea helps. Recordings are made on the Frame with `PHONE_REC=1`; share one in an issue if you'd like others to try. `light.py` run by itself tests the light finding on made-up pictures (it needs Frametop's camera calibration).
 
-## Making a release
+## Building it yourself
 
-`./release.sh N` builds app version N into `dist/PhoneScreen-vN.apk` (with a sha256 file). `./release.sh N --publish` puts it on a GitHub Release (it asks first, and the commit must be pushed). Keep `~/.config/phone-screen/app-key.jks` safe: every release must be signed with the same key to install over the last one.
+For working on the code: clone this repo to `~/.local/share/phone-screen` (the program looks for its files there), then run `./get.sh`. In a clone it leaves your files alone and does the rest. The phone app needs a `dev` distrobox with `adb` (`android-tools`) and Java (JDK 17 or newer):
 
-## The camera timing fix for ft-camd
+```sh
+android/sdk-setup.sh                       # Android build tools (aapt2/zipalign through FEX on the ARM Frame)
+distrobox enter dev -- android/build.sh    # the phone app: android/build/PhoneScreen.apk
+distrobox enter dev -- android/tools/build.sh    # applist.jar
+android/tools/adb-bundle.sh                # adb/: adb for the headset
+```
 
-`ft-camd` borrows the headset's camera buffers from XRService. After XRService restarts streaming, the buffer order is shuffled, and `ft-camd` had to guess which buffer held each new frame. For the two side (SLAM) cameras it often picked an older one, so frames were 0 to 250 ms older than their timestamps, at random. Anything tracked then jumped whenever the head moved.
+A self-built app is signed with your own key, so it can't install over a release one (uninstall that first).
 
-The patch asks V4L2 (`VIDIOC_QUERYBUF`) which buffer each index holds, for every frame, so nothing is guessed. Static-phone tests went from 20 to 40 mm of wander during head movement to 4 to 5 mm. After rebuilding, `ft-camd` needs its capabilities again (`hands/run.sh caps`, or `sudo setcap cap_dac_read_search,cap_sys_ptrace,cap_perfmon=ep hands/build/ft-camd`).
+`./release.sh N` builds version N into `dist/`: the phone app, and `real-phone-vr.tar.gz`, the one file `get.sh` installs. `./release.sh N --publish` puts them on a GitHub Release (it asks first, and the commit must be pushed). Keep `~/.config/phone-screen/app-key.jks` safe: every release must be signed with the same key to install over the last one.
 
 ## Files
 
 | File | Job |
 |---|---|
-| `daemon.py`, `install.sh` | background service |
+| `get.sh`, `installer.py`, `setup.sh` | installing and updating |
+| `daemon.py`, `run.sh`, `install.sh` | background service |
 | `phone_screen.py` | main loop: overlay, fusion, everything together |
 | `light.py`, `cameras.py`, `solve.py` | finding the lights in the headset's camera pictures |
 | `hand.py` | your hand over the phone |
@@ -100,8 +105,10 @@ The patch asks V4L2 (`VIDIOC_QUERYBUF`) which buffer each index holds, for every
 | `replay.py` | replays a recorded track through the filter offline |
 | `record_demo.sh` | records what you see in the headset and makes the README's GIF |
 | `release.sh` | builds the phone app for a GitHub Release |
-| `phonelink.py`, `android/` | the phone app and its link (adb reverse, port 8778) |
-| `video.py`, `sharedtex.py`, `home.py` | scrcpy virtual display, sound, DMA-BUF overlay texture, VR home screen |
+| `phonelink.py`, `android/` | the phone app and its links (adb reverse, port 8778; Bluetooth) |
+| `frametop.py` | where Frametop is installed |
+| `video.py`, `sharedtex.py`, `home.py` | scrcpy virtual display, sound, DMA-BUF overlay texture, VR home screen and its gestures |
+| `panels.py`, `looks.py`, `applist.py`, `applist.jar` | the all-apps list; the open apps and the pull-down, drawn like the phone's own; reading app names, icons and what's playing (`android/tools`) |
 
 ## Known problems and ideas
 

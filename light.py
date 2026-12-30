@@ -9,6 +9,7 @@ import cv2
 import numpy as np
 
 import cameras
+import device
 import solve
 from sensors import yaw_matrix
 
@@ -16,8 +17,16 @@ from sensors import yaw_matrix
 # a hand seldom leaves fewer than three. The top two are bigger: with the phone lying flat, that
 # tells top from bottom. The side ones' heights are chosen so that no four dots look like another
 # four, however the phone is turned (evenly spaced, they would).
-DOTS_MM = ((-27.0, 68.0, 8.0), (27.0, 68.0, 8.0), (-27.0, -68.0, 6.0), (27.0, -68.0, 6.0),
-           (-27.0, -12.0, 6.0), (27.0, 36.0, 6.0))
+def places(screen_mm):
+    """The dots for a screen this big: closer together if it's a small one. The phone app shows
+    them where we say (DotSwitch.line)."""
+    x = min(27.0, round(2 * (screen_mm[0] / 2 - 8)) / 2)
+    y = min(68.0, round(2 * (screen_mm[1] / 2 - 10)) / 2)
+    return ((-x, y, 8.0), (x, y, 8.0), (-x, -y, 6.0), (x, -y, 6.0),
+            (-x, round(-12 / 68 * y, 1), 6.0), (x, round(36 / 68 * y, 1), 6.0))
+
+
+DOTS_MM = places(device.current.screen_mm)
 DOTS = np.array([[x, y, 0.0] for x, y, _ in DOTS_MM]) / 1000
 SURE = 4                            # finds in a row at the start before the heading is trusted
 NEED = 3                            # this many of them, in their places, or it's not the phone
